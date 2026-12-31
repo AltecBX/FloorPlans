@@ -65,3 +65,20 @@ jobs:
           name: screenshots-${{ matrix.part }}
           path: screenshots
           retention-days: 7
+
+  update:
+    name: Update keeps old projects
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Update over the previous version
+        run: Scripts/check-update.sh update-check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-check
+          path: update-check
+          retention-days: 7
