@@ -708,6 +708,8 @@ public enum EditorEngine {
         var result = level
         var merged = a
         merged.polygon = polygon
+        let holes = (a.holes ?? []) + (b.holes ?? [])
+        merged.holes = holes.isEmpty ? nil : holes
         merged.wallIDs = RoomRebuilder.wallIDs(along: polygon, walls: level.walls)
         merged.ceilingHeight = a.ceilingHeight ?? b.ceilingHeight
         if a.ceilingHeight == nil { merged.ceilingHeightSource = b.ceilingHeightSource }
@@ -782,11 +784,13 @@ public enum EditorEngine {
         guard let index = result.rooms.firstIndex(where: { $0.id == roomID }) else { return nil }
         var first = room
         first.polygon = polyA
+        first.holes = RoomRebuilder.holes(of: room, within: polyA)
         first.wallIDs = RoomRebuilder.wallIDs(along: polyA, walls: level.walls)
         var second = room
         second.id = UUID()
         second.name = RoomRebuilder.unusedName(room.name, among: Set(level.rooms.map(\.name)))
         second.polygon = polyB
+        second.holes = RoomRebuilder.holes(of: room, within: polyB)
         second.wallIDs = RoomRebuilder.wallIDs(along: polyB, walls: level.walls)
         result.rooms[index] = first
         result.rooms.insert(second, at: index + 1)

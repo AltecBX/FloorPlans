@@ -198,13 +198,18 @@ public enum PlanGenerator {
 
         // ---- Room colour coding, under everything ----
         if options.showRoomColors {
-            for room in level.rooms {
+            // A room with a core standing in it goes down first and the core
+            // is cut out of it, so a closet in there keeps its own colour.
+            for room in level.rooms.filter({ $0.holes != nil }) + level.rooms.filter({ $0.holes == nil }) {
                 guard includeElement(room.changeStatus, mode: mode) else { continue }
                 guard room.polygon.count >= 3 else { continue }
                 add(.polygon(points: room.polygon,
                              fill: .roomTint(options.roomPalette.tint(for: room.type)),
                              outline: nil),
                     to: .roomFills)
+                for hole in room.holes ?? [] where hole.count >= 3 {
+                    add(.polygon(points: hole, fill: .paper, outline: nil), to: .roomFills)
+                }
             }
         }
 
@@ -291,6 +296,9 @@ public enum PlanGenerator {
         // Placed before the labels: a tag belongs beside its door, a room
         // name can go anywhere on the floor that is left.
         var obstacles = fixtureObstacles(level: level, options: options) + wallObstacles(level: level, options: options)
+        for hole in level.rooms.flatMap({ $0.holes ?? [] }) {
+            obstacles.append(Obstacle(rect: Rect2(containing: hole), weight: 6))
+        }
         if !options.openingMarks.isEmpty {
             openingTags(level: level, options: options, obstacles: &obstacles) { add($0, to: .labels) }
         }
@@ -413,6 +421,8 @@ public enum PlanGenerator {
             // Dividing kept the room's identity on the larger part.
             let keep = rooms[sides[0]].floorArea >= rooms[sides[1]].floorArea ? sides[0] : sides[1]
             let drop = keep == sides[0] ? sides[1] : sides[0]
+            let holes = (rooms[keep].holes ?? []) + (rooms[drop].holes ?? [])
+            rooms[keep].holes = holes.isEmpty ? nil : holes
             rooms[keep].polygon = outline
             rooms.remove(at: drop)
         }

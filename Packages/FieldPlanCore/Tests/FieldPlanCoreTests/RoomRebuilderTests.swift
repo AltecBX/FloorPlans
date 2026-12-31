@@ -182,9 +182,11 @@ final class RoomRebuilderTests: XCTestCase {
         let fixed = RoomRebuilder.roomsFromWalls(in: level)
         XCTAssertEqual(area(fixed, "Bedroom"), clear(15, 10), accuracy: 1e-6)
         XCTAssertEqual(fixed.rooms.map(\.id), level.rooms.map(\.id))
-        // Nothing to fix, nothing changed.
-        let again = RoomRebuilder.roomsFromWalls(in: scanned())
-        XCTAssertEqual(area(again, "Bath"), clear(8, 10), accuracy: 1e-6)
+        // Nothing to fix, nothing changed: a face measured 3 mm off nominal
+        // is not "corrected" to the nominal thickness.
+        var measured = scanned()
+        measured.rooms[0].polygon = measured.rooms[0].polygon.map { $0.y > 1 ? Vec2($0.x, $0.y + 0.003) : $0 }
+        XCTAssertEqual(RoomRebuilder.roomsFromWalls(in: measured), measured)
     }
 
     func testAManualDimensionGoesWithItsCorners() {
@@ -194,6 +196,25 @@ final class RoomRebuilderTests: XCTestCase {
         let moved = EditorEngine.translateWall(in: level, wallID: level.walls[1].id, delta: Vec2(2 * ft, 0))
         let note = moved.annotations[0]
         XCTAssertEqual(note.pointA!.distance(to: note.pointB!), 12 * ft, accuracy: 1e-9)
+    }
+
+    func testACoreInTheMiddleOfARoomFollowsItsWalls() {
+        // A 4' x 4' closet standing free in a 20' x 10' room.
+        var level = LevelGeometry(name: "Open plan", walls: [
+            wall((0, 0), (20, 0)), wall((20, 0), (20, 10)), wall((20, 10), (0, 10)), wall((0, 10), (0, 0)),
+            wall((8, 3), (12, 3)), wall((12, 3), (12, 7)), wall((12, 7), (8, 7)), wall((8, 7), (8, 3)),
+        ])
+        let half = 0.1143 / 2
+        func box(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, _ grow: Double) -> [Vec2] {
+            [Vec2(x0 * ft - grow, y0 * ft - grow), Vec2(x1 * ft + grow, y0 * ft - grow),
+             Vec2(x1 * ft + grow, y1 * ft + grow), Vec2(x0 * ft - grow, y1 * ft + grow)]
+        }
+        level.rooms = [RoomShape(name: "Loft", polygon: box(0, 0, 20, 10, -half), wallIDs: Array(level.walls.prefix(4).map(\.id)),
+                                 holes: [box(8, 3, 12, 7, half)])]
+        let before = level.rooms[0].floorArea
+        let moved = EditorEngine.slideWall(in: level, wallID: level.walls[5].id, delta: Vec2(1 * ft, 0))
+        XCTAssertEqual(before - moved.rooms[0].floorArea, 1 * ft * (4 * ft + 2 * half), accuracy: 1e-9)
+        XCTAssertEqual(moved.rooms[0].polygon, level.rooms[0].polygon)
     }
 
     // MARK: Clear lengths
@@ -313,7 +334,7 @@ extension RoomRebuilderTests {
             var dice = Dice(state: UInt64(seed) &* 7919 &+ 13)
             var level = SampleFixtures.apartment()
             for i in level.walls.indices { level.walls[i].thicknessSource = .measured }
-            level = RoomRebuilder.roomsFromWalls(in: level)
+            level = RoomRebuilder.roomsFromWalls(in: level, keepingRoomsInStep: false)
             for step in 0..<8 {
                 let wall = level.walls[Int.random(in: 0..<level.walls.count, using: &dice)]
                 switch Int.random(in: 0..<3, using: &dice) {
@@ -328,7 +349,7 @@ extension RoomRebuilderTests {
                         in: level, wallID: wall.id, roomID: nil, newLength: Double.random(in: 0.8...6, using: &dice),
                         strategy: .moveEnd) ?? level
                 }
-                let fresh = RoomRebuilder.roomsFromWalls(in: level)
+                let fresh = RoomRebuilder.roomsFromWalls(in: level, keepingRoomsInStep: false)
                 for (followed, read) in zip(level.rooms, fresh.rooms) {
                     XCTAssertEqual(followed.floorArea, read.floorArea, accuracy: 0.02, "seed \(seed) step \(step) \(followed.name)")
                     XCTAssertTrue(RoomRebuilder.isSound(followed.polygon))

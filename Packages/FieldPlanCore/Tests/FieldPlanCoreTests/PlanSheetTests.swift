@@ -26,7 +26,7 @@ final class PlanSheetTests: XCTestCase {
     private func renovated() -> LevelGeometry {
         var level = SampleFixtures.apartment()
         for i in level.walls.indices { level.walls[i].thicknessSource = .measured }
-        level = RoomRebuilder.roomsFromWalls(in: level)
+        level = RoomRebuilder.roomsFromWalls(in: level, keepingRoomsInStep: false)
         level.northAngle = 0.3
         let partition = level.walls.first { $0.openings.contains { $0.kind == .opening } }!
         level = EditorEngine.setWallChangeStatus(in: level, wallID: partition.id, status: .demolish)

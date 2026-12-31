@@ -27,8 +27,14 @@ public enum RoomRebuilder {
     /// rooms went stale in an older build, or whose walls were corrected one by
     /// one. Each room keeps its name, type and ceiling by largest overlap.
     /// Rooms the walls do not close around, and open-plan areas that share one
-    /// enclosure, are left as they are.
+    /// enclosure, are left as they are — and so is any room that already has a
+    /// wall behind every side: its outline is what was measured, and a fresh
+    /// one would be worked out from wall thickness instead.
     public static func roomsFromWalls(in level: LevelGeometry) -> LevelGeometry {
+        roomsFromWalls(in: level, keepingRoomsInStep: true)
+    }
+
+    static func roomsFromWalls(in level: LevelGeometry, keepingRoomsInStep: Bool) -> LevelGeometry {
         let faces = enclosures(of: level.walls)
         guard !faces.isEmpty, !level.rooms.isEmpty else { return level }
 
@@ -48,6 +54,7 @@ public enum RoomRebuilder {
         var result = level
         for (r, list) in owned {
             guard list.allSatisfy({ claims[$0] <= 1 }) else { continue }
+            if keepingRoomsInStep, isInStep(level.rooms[r], walls: level.walls) { continue }
             var outline: [Vec2]? = faces[list[0]].interior
             for f in list.dropFirst() {
                 outline = outline.flatMap { mergedOutline($0, faces[f].interior) }
@@ -57,6 +64,14 @@ public enum RoomRebuilder {
             result.rooms[r].wallIDs = wallIDs(along: outline, walls: level.walls)
         }
         return reassigningFixtures(in: result, rooms: Set(owned.keys.map { level.rooms[$0].id }))
+    }
+
+    /// Whether a wall stands behind every side of the room worth the name.
+    static func isInStep(_ room: RoomShape, walls: [Wall]) -> Bool {
+        isSound(GeometryOps.counterClockwise(room.polygon))
+            && sides(of: room.polygon, walls: walls, own: []).allSatisfy {
+                $0.wallID != nil || $0.a.distance(to: $0.b) < 0.30
+            }
     }
 
     /// Walls standing behind the sides of an outline, in order around it.
@@ -81,8 +96,11 @@ public enum RoomRebuilder {
     static let reach = 0.15
     static let ownReach = 0.40
 
-    static func sides(of polygon: [Vec2], walls: [Wall], own: Set<UUID>) -> [Side] {
-        let outline = GeometryOps.counterClockwise(polygon)
+    /// The sides of an outline, floor on their left. For a `hole` — a core
+    /// standing in the middle of a room — the floor is outside the outline.
+    static func sides(of polygon: [Vec2], walls: [Wall], own: Set<UUID>, hole: Bool = false) -> [Side] {
+        let ccw = GeometryOps.counterClockwise(polygon)
+        let outline = hole ? Array(ccw.reversed()) : ccw
         guard outline.count >= 3 else { return [] }
         var result: [Side] = []
         for i in outline.indices {
@@ -144,7 +162,24 @@ public enum RoomRebuilder {
             let room = rooms[r]
             guard room.polygon.count >= 3 else { continue }
             let own = Set(room.wallIDs)
-            let pieces = sides(of: room.polygon, walls: before, own: own)
+            guard let outline = follow(room.polygon, of: room, own: own, hole: false) else { return nil }
+            result[r].polygon = outline
+            if let holes = room.holes {
+                var moved: [[Vec2]] = []
+                for hole in holes {
+                    guard let outline = follow(hole, of: room, own: own, hole: true) else { return nil }
+                    moved.append(outline)
+                }
+                result[r].holes = moved
+            }
+            result[r].wallIDs = room.wallIDs.filter { new[$0] != nil }
+        }
+        return result
+
+        /// One outline of a room after the walls behind it moved, or nil when
+        /// it no longer encloses anything.
+        func follow(_ polygon: [Vec2], of room: RoomShape, own: Set<UUID>, hole: Bool) -> [Vec2]? {
+            let pieces = sides(of: polygon, walls: before, own: own, hole: hole)
             var lines: [Line] = []
             var changed = false
 
@@ -164,17 +199,23 @@ public enum RoomRebuilder {
                 var line = Line(point: piece.a, direction: along, joint: piece.b)
                 if let id = piece.wallID, let was = old[id] {
                     if let now = new[id] {
-                        let sign: Double = was.direction.dot(along) >= 0 ? 1 : -1
+                        let forward = was.direction.dot(along) >= 0
                         let moved = !onLine(now.start, was) || !onLine(now.end, was)
                         // A wall whose line is its captured face keeps that face
                         // when only its drawn thickness changes.
                         let grown = now.thicknessSource == nil ? 0 : (now.thickness - was.thickness) / 2
                         if moved || abs(grown) > 1e-12 {
                             changed = true
-                            let direction = now.direction * sign
-                            let offset = piece.offset + grown
-                            line = Line(point: now.start + direction.perpendicular * offset, direction: direction,
-                                        joint: sign > 0 ? now.end : now.start)
+                            // The face keeps its measured distance and angle to
+                            // the wall: it is carried, not worked out again.
+                            let middle = piece.a.midpoint(piece.b)
+                            let foot = was.start + was.direction * (middle - was.start).dot(was.direction)
+                            let landed = now.start + now.direction * (foot - now.start).dot(now.direction)
+                            let turn = atan2(was.direction.cross(now.direction), was.direction.dot(now.direction))
+                            let direction = turn == 0 ? along : along.rotated(by: turn)
+                            let arm = turn == 0 ? piece.a - foot : (piece.a - foot).rotated(by: turn)
+                            line = Line(point: landed + arm + direction.perpendicular * grown, direction: direction,
+                                        joint: forward ? now.end : now.start)
                         }
                     } else if let middle = openDivision(room: room, piece: piece, wall: was, rooms: rooms, walls: after) {
                         // The wall is gone and another room is across it: the
@@ -193,19 +234,14 @@ public enum RoomRebuilder {
                 }
                 lines.append(line)
             }
-            guard changed else {
-                result[r].wallIDs = room.wallIDs.filter { new[$0] != nil }
-                continue
+            guard changed else { return polygon }
+            let wasSound = isSound(GeometryOps.counterClockwise(polygon))
+            if var outline = outline(from: lines) {
+                if hole { outline.reverse() }
+                if isSound(outline) { return outline }
             }
-            let wasSound = isSound(GeometryOps.counterClockwise(room.polygon))
-            if let outline = outline(from: lines), isSound(outline) {
-                result[r].polygon = outline
-            } else if wasSound {
-                return nil
-            }
-            result[r].wallIDs = room.wallIDs.filter { new[$0] != nil }
+            return wasSound ? nil : polygon
         }
-        return result
     }
 
     /// Where a side goes when its wall is deleted: the old centerline when
@@ -288,6 +324,7 @@ public enum RoomRebuilder {
             // prices all hang off its identity.
             let ordered = pieces.sorted { GeometryOps.area($0) > GeometryOps.area($1) }
             result.rooms[index].polygon = ordered[0]
+            result.rooms[index].holes = holes(of: room, within: ordered[0])
             result.rooms[index].wallIDs = wallIDs(along: ordered[0], walls: level.walls)
             touched.insert(room.id)
             for (k, polygon) in ordered.dropFirst().enumerated() {
@@ -296,6 +333,7 @@ public enum RoomRebuilder {
                 part.name = unusedName(room.name, among: names)
                 names.insert(part.name)
                 part.polygon = polygon
+                part.holes = holes(of: room, within: polygon)
                 part.wallIDs = wallIDs(along: polygon, walls: level.walls)
                 result.rooms.insert(part, at: index + 1 + k)
                 touched.insert(part.id)
@@ -354,6 +392,12 @@ public enum RoomRebuilder {
             let p = wall.start.lerp(to: wall.end, t: Double(step) / 20)
             return GeometryOps.polygonContains(outline, p) && GeometryOps.distanceToPolygonBoundary(outline, p) > 0.10
         }
+    }
+
+    /// The cores of a room that stand in one part of it.
+    static func holes(of room: RoomShape, within part: [Vec2]) -> [[Vec2]]? {
+        let inside = (room.holes ?? []).filter { GeometryOps.polygonContains(part, GeometryOps.centroid($0)) }
+        return inside.isEmpty ? nil : inside
     }
 
     static func unusedName(_ base: String, among names: Set<String>) -> String {
