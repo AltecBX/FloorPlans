@@ -121,7 +121,7 @@ struct ProposalScreen: View {
                         Button {
                             project.status = .proposalSent
                             project.updatedAt = Date()
-                            do { try context.save() } catch { errorMessage = error.localizedDescription }
+                            do { try ProjectStore.shared.save(project, context) } catch { errorMessage = error.localizedDescription }
                         } label: {
                             Label("Mark as Sent", systemImage: "paperplane")
                         }

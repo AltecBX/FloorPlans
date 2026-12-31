@@ -27,6 +27,8 @@ struct ProjectDetailView: View {
         var estimateTotal = 0.0
         var pricesMissing = 0
         var proposedAt: Date? = nil
+        /// Rooms saved from a scan that never finished.
+        var unfinishedRooms = 0
 
         var hasRooms: Bool { levels.contains { !$0.rooms.isEmpty } }
     }
@@ -182,7 +184,7 @@ struct ProjectDetailView: View {
                 Button(status.displayName) {
                     project.status = status
                     project.updatedAt = Date()
-                    do { try context.save() } catch { loadError = error.localizedDescription }
+                    do { try ProjectStore.shared.save(project, context) } catch { loadError = error.localizedDescription }
                 }
             }
         } label: {
@@ -204,7 +206,12 @@ struct ProjectDetailView: View {
     /// One suggestion, worked out from where the job really is.
     @ViewBuilder
     private var nextStep: some View {
-        if !facts.hasRooms {
+        if facts.unfinishedRooms > 0 {
+            nextCard("Finish your scan", "\(facts.unfinishedRooms) room\(facts.unfinishedRooms == 1 ? " is" : "s are") saved and waiting to go on the plan.",
+                     "arrow.clockwise.circle.fill") {
+                ScanFlowView(project: project, finishUnfinished: true)
+            }
+        } else if !facts.hasRooms {
             nextCard("Scan the property", "Walk each room with the phone. The plan draws itself.", "camera.metering.matrix") {
                 ScanFlowView(project: project)
             }
@@ -308,6 +315,7 @@ struct ProjectDetailView: View {
             new.problems = JobCheck.findings(levels: new.levels).filter { $0.level == .problem }.count
                 + (new.hasRooms ? QAEngine.evaluate(snapshot: snapshot).filter { $0.severity == .fail }.count : 0)
 
+            new.unfinishedRooms = ScanCheckpointStore.shared.unfinished(for: project.id)?.roomCount ?? 0
             let document = EstimateStore.shared.document(for: project.id)
             new.estimateStarted = document.isStarted
             new.proposedAt = document.proposedAt
@@ -342,6 +350,7 @@ struct LevelsManagerView: View {
     @State private var newLevelName = ""
     @State private var errorMessage: String? = nil
     @State private var notice: String? = nil
+    @State private var levelToDelete: LevelGeometry? = nil
 
     static let suggestedNames = [
         "Basement", "Cellar", "First Floor", "Second Floor", "Third Floor",
@@ -368,13 +377,16 @@ struct LevelsManagerView: View {
                                 }
                             }
                         }
-                        .swipeActions {
+                        .swipeActions(allowsFullSwipe: false) {
                             if snapshot.levels.count > 1 {
-                                Button(role: .destructive) {
-                                    deleteLevel(level)
+                                // Red, not `.destructive`: that role takes the
+                                // row away before the question is answered.
+                                Button {
+                                    levelToDelete = level
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
+                                .tint(.red)
                             }
                         }
                         .swipeActions(edge: .leading) {
@@ -419,6 +431,19 @@ struct LevelsManagerView: View {
             Button("OK") { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
+        }
+        .confirmationDialog(
+            "Delete \(levelToDelete?.name ?? "this floor")?",
+            isPresented: Binding(get: { levelToDelete != nil }, set: { if !$0 { levelToDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Floor", role: .destructive) {
+                if let level = levelToDelete { deleteLevel(level) }
+                levelToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { levelToDelete = nil }
+        } message: {
+            Text("Its \(levelToDelete?.rooms.count ?? 0) rooms, walls and doors come off this plan. This cannot be undone.")
         }
         .alert("Levels Aligned", isPresented: .constant(notice != nil)) {
             Button("OK") { notice = nil }
@@ -489,7 +514,7 @@ struct LevelsManagerView: View {
             try ProjectStore.shared.saveSnapshot(updated, projectID: project.id)
             snapshot = updated
             project.updatedAt = Date()
-            try context.save()
+            try ProjectStore.shared.save(project, context)
         } catch {
             errorMessage = error.localizedDescription
         }
