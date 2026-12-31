@@ -299,7 +299,7 @@ final class ExporterTests: XCTestCase {
         let decoded = try ProjectArchive.decode(from: data)
         XCTAssertEqual(decoded.schemaVersion, ProjectArchive.currentSchemaVersion)
         XCTAssertEqual(decoded.meta.name, archive.meta.name)
-        XCTAssertEqual(decoded.snapshots.count, 1)
+        XCTAssertEqual(decoded.snapshots.count, archive.snapshots.count)
         XCTAssertEqual(decoded.snapshots[0].levels[0].walls.count,
                        archive.snapshots[0].levels[0].walls.count)
         XCTAssertEqual(decoded.measurements.count, 2)

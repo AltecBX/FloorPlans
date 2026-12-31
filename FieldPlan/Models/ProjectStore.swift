@@ -908,6 +908,9 @@ final class ProjectStore: ObservableObject {
             }
             return details
         }.value
+        // The price list is held in memory; without this the restored one
+        // would be overwritten by the next price typed.
+        EstimateStore.shared.reloadBook()
         guard let details else { return }
         let company = try ProjectArchive.decoder().decode(CompanyDetails.self, from: details)
         let settings = SettingsStore.shared

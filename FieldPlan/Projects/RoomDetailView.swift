@@ -37,6 +37,14 @@ struct RoomDetailView: View {
                         .listRowInsets(EdgeInsets())
                 }
 
+                Section {
+                    NavigationLink {
+                        WallViewsScreen(room: room, level: level, projectName: project.name)
+                    } label: {
+                        Label("Wall Views for Tile & Cabinets", systemImage: "rectangle.split.3x1")
+                    }
+                }
+
                 Section("Calculations") {
                     StatRow(label: "Floor Area", value: formatter.area(calc.floorArea))
                     StatRow(label: "Ceiling Area", value: formatter.area(calc.ceilingArea))

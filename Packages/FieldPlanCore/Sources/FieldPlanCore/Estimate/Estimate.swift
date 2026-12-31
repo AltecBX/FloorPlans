@@ -179,8 +179,14 @@ public struct EstimateDocument: Codable, Hashable, Sendable {
     public var materialTaxPercent: Double?
     public var proposalNumber: String
     public var introduction: String
+    /// Shopping-list lines already bought, by `MaterialLine.id`.
+    public var bought: Set<String>
+    /// When a proposal was last made, and for how much.
+    public var proposedAt: Date?
+    public var proposedTotal: Double?
 
     public init() {
+        bought = []
         package = nil
         roomWork = [:]
         jobWork = []
@@ -208,6 +214,9 @@ public struct EstimateDocument: Codable, Hashable, Sendable {
         materialTaxPercent = try c.decodeIfPresent(Double.self, forKey: .materialTaxPercent)
         proposalNumber = try c.decodeIfPresent(String.self, forKey: .proposalNumber) ?? ""
         introduction = try c.decodeIfPresent(String.self, forKey: .introduction) ?? ""
+        bought = try c.decodeIfPresent(Set<String>.self, forKey: .bought) ?? []
+        proposedAt = try c.decodeIfPresent(Date.self, forKey: .proposedAt)
+        proposedTotal = try c.decodeIfPresent(Double.self, forKey: .proposedTotal)
     }
 
     public var isStarted: Bool {
