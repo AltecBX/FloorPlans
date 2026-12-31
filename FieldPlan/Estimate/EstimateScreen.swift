@@ -181,6 +181,7 @@ struct EstimateScreen: View {
                 StatRow(label: "Markup (\(percent(estimate.markupPercent)))",
                         value: estimate.markupPercent > 0 ? Money.string(estimate.markup) : "Set…")
             }
+            .foregroundStyle(estimate.markupPercent > 0 ? Color.primary : Color.accentColor)
         } footer: {
             if estimate.markupPercent == 0 && estimate.total > 0 {
                 Text("No markup is set, so this is your cost with no overhead or profit.")

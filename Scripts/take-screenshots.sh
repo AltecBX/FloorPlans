@@ -30,7 +30,8 @@ shoot() { # name screen seconds [appearance]
   xcrun simctl io "$DEVICE" screenshot --type=png "$OUT/$1.png" > /dev/null 2>&1
   sips -Z 1400 "$OUT/$1.png" > /dev/null
   # A crash leaves no process behind.
-  xcrun simctl spawn "$DEVICE" launchctl list | grep -q "$ID" || echo "CRASHED: $1" >> "$OUT/problems.txt"
+  local running; running=$(xcrun simctl spawn "$DEVICE" launchctl list || true)
+  [[ "$running" == *"$ID"* ]] || echo "CRASHED: $1" >> "$OUT/problems.txt"
 }
 shoot projects projects 4
 shoot project project 5
@@ -39,7 +40,9 @@ export PRICED=1
 shoot project-priced project 9
 DATA=$(xcrun simctl get_app_container "$DEVICE" "$ID" data)
 cp "$DATA/Documents/"*.pdf "$OUT/" 2>/dev/null || echo "NO PDF" >> "$OUT/problems.txt"
-for s in estimate shopping proposal check plan 3d report export versions takeoff levels scan accuracy validation prices measurements walls room; do
+shoot lab lab 25
+cp "$(xcrun simctl get_app_container "$DEVICE" "$ID" data)/Documents/"lab-*.png "$OUT/" 2>/dev/null || true
+for s in estimate shopping proposal check plan 3d report export versions takeoff levels scan accuracy validation prices measurements walls room settings; do
   shoot "$s" "$s" 9
 done
 shoot project-dark project 9 dark

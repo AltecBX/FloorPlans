@@ -122,7 +122,17 @@ enum FurnitureLibrary {
         // and drawing is much cheaper when the piece repeats.
         let flattened = container.flattenedClone()
         flattened.enumerateHierarchy { node, _ in
-            node.geometry?.materials.forEach(restyle)
+            // Fresh materials on a copy of the geometry. Restyling the ones
+            // that came with the file held for the first scene drawn and then
+            // reverted: a flattened node still refers back to its source.
+            guard let geometry = node.geometry?.copy() as? SCNGeometry else { return }
+            geometry.materials = geometry.materials.map { old in
+                let new = SCNMaterial()
+                new.name = old.name
+                restyle(new)
+                return new
+            }
+            node.geometry = geometry
         }
         cache[category] = flattened
         return flattened

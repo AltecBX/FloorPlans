@@ -60,6 +60,11 @@ struct JobCheckScreen: View {
                             } icon: {
                                 Image(systemName: "pencil.and.ruler").foregroundStyle(AppTheme.severityColor(finding.severity))
                             }
+                            .swipeActions(allowsFullSwipe: false) {
+                                if finding.code == .scanWarning {
+                                    Button("Looks Fine") { dismissWarning(finding) }.tint(.green)
+                                }
+                            }
                         }
                     }
                 }
@@ -113,6 +118,20 @@ struct JobCheckScreen: View {
             findings = JobCheck.findings(levels: levels, formatter: SettingsStore.shared.formatter)
             quality = levels.contains { !$0.rooms.isEmpty } ? QAEngine.evaluate(snapshot: snapshot) : []
             loaded = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Takes a scan warning off the plan once somebody has looked at it.
+    private func dismissWarning(_ finding: QAFinding) {
+        do {
+            var snapshot = try ProjectStore.shared.activeSnapshot(for: project, context: context)
+            for i in snapshot.levels.indices {
+                snapshot.levels[i].scanWarnings?.removeAll { $0.id == finding.id }
+            }
+            try ProjectStore.shared.saveSnapshot(snapshot, projectID: project.id)
+            load()
         } catch {
             errorMessage = error.localizedDescription
         }

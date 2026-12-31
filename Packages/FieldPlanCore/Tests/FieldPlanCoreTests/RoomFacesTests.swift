@@ -153,3 +153,46 @@ final class WallElevationTests: XCTestCase {
         XCTAssertEqual(WallElevation.compute(room: bedroom, in: level).count, 4)
     }
 }
+
+final class ScannedFaceQuantityTests: XCTestCase {
+
+    private let ft = UnitConstants.metersPerFoot
+    private let sqft = UnitConstants.squareMetersPerSquareFoot
+
+    func testAGableIsNotARectangle() {
+        var level = SampleFixtures.rectangularRoom(widthFeet: 10, depthFeet: 10)
+        let wall = level.walls[0]
+        // A 10' wall, 8' at the peak, triangular above 4': 60 sq ft of 80.
+        level.walls[0].scannedFaces = [ScannedFace(surfaceID: UUID(), start: wall.start, end: wall.end,
+                                                   height: wall.height, area: 60 * sqft)]
+        let calc = RoomCalculations.compute(room: level.rooms[0], in: level)
+        XCTAssertEqual(calc.grossWallArea / sqft, 300, accuracy: 0.01)
+        let wainscot = RoomFaces.compute(room: level.rooms[0], in: level).faces.reduce(0) { $0 + $1.netArea(upTo: 4 * ft) }
+        XCTAssertEqual(wainscot / sqft, 160, accuracy: 0.01, "the bottom 4' is all there")
+    }
+
+    func testEachRoomGetsItsOwnCeilingOnASharedWall() {
+        var level = SampleFixtures.rectangularRoom(widthFeet: 10, depthFeet: 10)
+        let wall = level.walls[0]                     // room is on its left
+        let inside = wall.direction.perpendicular * 0.05
+        level.walls[0].height = 9 * ft
+        level.walls[0].scannedFaces = [
+            ScannedFace(surfaceID: UUID(), start: wall.start + inside, end: wall.end + inside, height: 7.5 * ft),
+            ScannedFace(surfaceID: UUID(), start: wall.start - inside, end: wall.end - inside, height: 9 * ft),
+        ]
+        level.rooms[0].ceilingHeightSource = .calculated
+        let faces = RoomFaces.compute(room: level.rooms[0], in: level).faces
+        XCTAssertEqual(faces.first { $0.wallID == wall.id }!.height / ft, 7.5, accuracy: 0.001)
+        // Typing a height over it wins.
+        level.walls[0].height = 8.2 * ft
+        XCTAssertEqual(RoomFaces.compute(room: level.rooms[0], in: level).faces.first { $0.wallID == wall.id }!.height / ft, 8.2, accuracy: 0.001)
+    }
+
+    func testAPassThroughKeepsTheWallAndTheBaseboardUnderIt() {
+        var level = SampleFixtures.rectangularRoom(widthFeet: 10, depthFeet: 10)
+        level.walls[0].openings = [WallOpening(kind: .opening, centerOffset: 5 * ft, width: 4 * ft, height: 3 * ft, sillHeight: 3.5 * ft)]
+        let calc = RoomCalculations.compute(room: level.rooms[0], in: level)
+        XCTAssertEqual(calc.baseMoldingLength / ft, 40, accuracy: 0.001)
+        XCTAssertEqual(calc.netWallArea / sqft, 320 - 12, accuracy: 0.01)
+    }
+}

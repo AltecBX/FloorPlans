@@ -61,11 +61,13 @@ public struct RoomFace: Hashable, Sendable {
     /// Length along the floor hidden by built-ins (cabinets, tub, shower),
     /// not counting the part that is a doorway anyway.
     public var builtInLength: Double
+    /// Share of length × height that is really wall: under 1 for a gable end.
+    public var fill: Double = 1
     /// True for the two sides of a partition standing inside the room.
     public var isFreestanding: Bool
 
     public var length: Double { start.distance(to: end) }
-    public var grossArea: Double { length * height }
+    public var grossArea: Double { length * height * fill }
     public var openingArea: Double { openings.reduce(0) { $0 + $1.area } }
     public var netArea: Double { max(0, grossArea - openingArea) }
     public var floorOpeningWidth: Double {
@@ -74,7 +76,8 @@ public struct RoomFace: Hashable, Sendable {
 
     /// Net area between the floor and `limit`.
     public func netArea(upTo limit: Double) -> Double {
-        let gross = length * min(limit, height)
+        // A gable loses its corners from the top, so the bottom is all there.
+        let gross = min(length * min(limit, height), grossArea)
         let cut = openings.reduce(0.0) { $0 + $1.width * max(0, min($1.top, limit) - $1.bottom) }
         return max(0, gross - cut)
     }
@@ -140,7 +143,9 @@ public struct RoomFaces: Sendable {
                 }
                 let wall = backing.wall
                 used.insert(wall.id)
-                let height = faceHeight(wall: wall, ceiling: ceiling)
+                let height = faceHeight(
+                    wall: wall, ceiling: ceiling, inward: direction.perpendicular,
+                    from: a + direction * stretch.from, to: a + direction * stretch.to)
                 var cuts: [FaceOpening] = []
                 for opening in wall.openings where phase.includes(opening.changeStatus) {
                     let one = (wall.point(atOffset: opening.startOffset) - a).dot(direction)
@@ -149,7 +154,7 @@ public struct RoomFaces: Sendable {
                     let to = min(max(one, two), stretch.to)
                     guard to - from > 1e-6 else { continue }
                     let middle = (one + two) / 2
-                    let bottom = opening.kind == .window ? max(0, opening.sillHeight) : 0
+                    let bottom = opening.kind == .door ? 0 : max(0, opening.sillHeight)
                     cuts.append(FaceOpening(
                         opening: opening, wallID: wall.id, offset: from - stretch.from, width: to - from,
                         bottom: min(bottom, height), top: min(bottom + opening.height, height),
@@ -162,7 +167,7 @@ public struct RoomFaces: Sendable {
                     start: start, end: end, height: height, wallID: wall.id, wallStatus: wall.changeStatus,
                     openings: cuts,
                     builtInLength: covered(from: start, to: end, by: builtIns, excluding: doorways),
-                    isFreestanding: false))
+                    fill: wall.profileFill, isFreestanding: false))
             }
         }
 
@@ -172,21 +177,27 @@ public struct RoomFaces: Sendable {
             guard wall.length > 0.2, GeometryOps.polygonContains(polygon, wall.midpoint) else { continue }
             let clearance = GeometryOps.distanceToPolygonBoundary(polygon, wall.midpoint)
             guard clearance > wall.thickness / 2 + reach else { continue }
-            let height = faceHeight(wall: wall, ceiling: ceiling)
+            // Around a closet or a stair standing in the middle of the room,
+            // only the outside of each wall belongs to this room.
+            let core = (room.holes ?? []).first {
+                GeometryOps.distanceToPolygonBoundary($0, wall.midpoint) < wall.thickness / 2 + reach
+            }
             let side = wall.direction.perpendicular * (wall.thickness / 2)
             for (index, offset) in [side, side * -1].enumerated() {
+                if let core, GeometryOps.polygonContains(core, wall.midpoint + offset.normalized * (wall.thickness / 2 + reach)) { continue }
+                let height = faceHeight(wall: wall, ceiling: ceiling, inward: offset, from: wall.start, to: wall.end)
                 let cuts = wall.openings.filter { phase.includes($0.changeStatus) }.map { opening -> FaceOpening in
-                    let bottom = opening.kind == .window ? max(0, opening.sillHeight) : 0
+                    let bottom = opening.kind == .door ? 0 : max(0, opening.sillHeight)
                     return FaceOpening(
                         opening: opening, wallID: wall.id, offset: max(0, opening.startOffset),
                         width: min(opening.width, wall.length),
                         bottom: min(bottom, height), top: min(bottom + opening.height, height),
-                        isCounted: index == 0)
+                        isCounted: index == 0 || core != nil)
                 }
                 faces.append(RoomFace(
                     start: wall.start + offset, end: wall.end + offset, height: height,
                     wallID: wall.id, wallStatus: wall.changeStatus, openings: cuts,
-                    builtInLength: 0, isFreestanding: true))
+                    builtInLength: 0, fill: wall.profileFill, isFreestanding: true))
             }
         }
         return RoomFaces(faces: faces, openSideLength: open)
@@ -206,10 +217,27 @@ public struct RoomFaces: Sendable {
         return (level.walls(for: room).map(\.height).max(), false)
     }
 
-    private static func faceHeight(wall: Wall, ceiling: (height: Double?, isMeasured: Bool)) -> Double {
-        guard ceiling.isMeasured, let height = ceiling.height else { return wall.height }
+    /// Height of the wall on this room's side of it. Two rooms can share a
+    /// wall under different ceilings, and the scan saw each one.
+    private static func faceHeight(
+        wall: Wall, ceiling: (height: Double?, isMeasured: Bool), inward: Vec2, from: Vec2, to: Vec2
+    ) -> Double {
+        var seen = wall.height
+        let faces = wall.scannedFaces ?? []
+        // A height typed over the scan's outranks the scan.
+        if let tallest = faces.map(\.height).max(), abs(tallest - wall.height) < 0.01 {
+            let along = (to - from).normalized
+            let length = from.distance(to: to)
+            var widest = 0.05
+            for face in faces where (face.midpoint - wall.start).dot(inward.normalized) >= -0.005 {
+                let s = (face.start - from).dot(along), e = (face.end - from).dot(along)
+                let shared = min(length, max(s, e)) - max(0, min(s, e))
+                if shared > widest { (widest, seen) = (shared, face.height) }
+            }
+        }
+        guard ceiling.isMeasured, let height = ceiling.height else { return seen }
         // A knee wall or a half wall stays the height it was found at.
-        return wall.height < height * 0.8 ? wall.height : height
+        return seen < height * 0.8 ? seen : height
     }
 
     // MARK: What stands behind a side

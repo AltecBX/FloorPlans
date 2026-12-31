@@ -46,8 +46,38 @@ struct ScreenshotRoot: View {
         case "validation": ValidationScreen(project: project)
         case "walls", "room": RoomChild(project: project, screen: screen)
         case "prices": PriceBookView()
+        case "settings": SettingsScreen()
         case "shopping", "proposal": EstimateChild(project: project, screen: screen)
         default: ProjectDetailView(project: project)
+        }
+    }
+
+    /// The same model under different light, to choose by looking.
+    private static func lightingLab(levels: [LevelGeometry]) throws {
+        let out = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        var variants: [(String, SceneStyling.Tuning)] = []
+        func add(_ name: String, _ change: (inout SceneStyling.Tuning) -> Void) {
+            var tuning = SceneStyling.Tuning()
+            change(&tuning)
+            variants.append((name, tuning))
+        }
+        add("a-forward") { _ in }
+        add("b-deferred") { $0.shadowMode = .deferred }
+        add("c-no-occlusion") { $0.occlusion = 0 }
+        add("d-auto-shadow") { $0.fitsShadowAutomatically = true }
+        add("e-soft") { $0.sun = 700; $0.sky = 0.9; $0.shadowStrength = 0.45 }
+        add("f-strong") { $0.sun = 1100; $0.sky = 0.45; $0.shadowStrength = 0.75 }
+        let original = SceneStyling.tuning
+        defer { SceneStyling.tuning = original }
+        for preset in [ThreeDCameraPreset.walk, .top] {
+            let image = ThreeDSnapshot.render(
+                levels: levels, mode: .existing, size: CGSize(width: 1000, height: 750), preset: preset)
+            try image?.pngData()?.write(to: out.appendingPathComponent("lab-\(preset).png"))
+        }
+        for (name, tuning) in variants {
+            SceneStyling.tuning = tuning
+            let image = ThreeDSnapshot.render(levels: levels, mode: .proposed, size: CGSize(width: 1000, height: 750))
+            try image?.pngData()?.write(to: out.appendingPathComponent("lab-\(name).png"))
         }
     }
 
@@ -93,6 +123,7 @@ struct ScreenshotRoot: View {
                     project: made, snapshot: snapshot, options: ReportOptions(),
                     outputURL: out.appendingPathComponent("report.pdf"))
             }
+            if screen == "lab" { try Self.lightingLab(levels: ProjectStore.shared.activeSnapshot(for: made, context: context).levels) }
             project = made
         } catch {
             problem = "Sample failed: \(error.localizedDescription)"

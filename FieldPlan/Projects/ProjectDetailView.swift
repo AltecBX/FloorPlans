@@ -51,6 +51,7 @@ struct ProjectDetailView: View {
                     Button { showJobsite = true } label: {
                         ActionTile(title: "Big Buttons", systemImage: "hammer.fill", tint: .orange)
                     }
+                    .foregroundStyle(.primary)
                     .accessibilityLabel("Jobsite mode with big buttons")
                 }
                 group("Plan") {

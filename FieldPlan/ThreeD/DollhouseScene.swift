@@ -415,59 +415,20 @@ enum FixturePlacement {
         case .new: override = SceneStyling.newWork.color
         case .demolish: override = SceneStyling.demolition.color
         }
+        // The piece is turned within its measured footprint, so its width and
+        // depth trade places on a quarter turn.
+        let pose = FixtureMounting.pose(of: fixture, in: level)
+        var posed = fixture
+        posed.size = Vec2(pose.width, pose.depth)
         // Both builds put their origin at the footprint centre on its
         // underside, so placement is identical either way.
         let node = (override == nil
-                    ? FurnitureLibrary.node(for: fixture.category, size: fixture.size, height: extent.height)
+                    ? FurnitureLibrary.node(for: fixture.category, size: posed.size, height: extent.height)
                     : nil)
-            ?? FurnitureModels.node(for: fixture, height: extent.height, override: override)
+            ?? FurnitureModels.node(for: posed, height: extent.height, override: override)
         node.position = SCNVector3(Float(fixture.center.x), Float(floor + extent.bottom), Float(-fixture.center.y))
-        node.eulerAngles.y = Float(wallFacingYaw(for: fixture, in: level) ?? fixture.rotation)
+        node.eulerAngles.y = Float(pose.rotation)
         node.name = "fixture:\(fixture.id.uuidString)"
         return node
-    }
-
-    /// Turns a piece so its back is to the nearest wall.
-    ///
-    /// RoomPlan reports an oriented bounding box with no notion of a front, so
-    /// the scanned rotation is only correct to a half turn — with primitives
-    /// that hardly showed, but a real sofa rendered backwards into the room is
-    /// obvious. Anything that belongs against a wall is turned to face away
-    /// from the nearest one; free-standing pieces (tables, chairs, islands)
-    /// keep the rotation as scanned.
-    ///
-    /// Returns nil when nothing is close enough to take a cue from.
-    static func wallFacingYaw(for fixture: FixtureItem, in level: LevelGeometry) -> Double? {
-        guard backsToWall(fixture.category) else { return nil }
-        let reach = max(fixture.size.x, fixture.size.y) * 0.75 + 0.35
-
-        var nearest: (distance: Double, forward: Vec2)?
-        for wall in level.walls {
-            let closest = GeometryOps.closestPointOnSegment(fixture.center, wall.start, wall.end)
-            let distance = fixture.center.distance(to: closest)
-            guard distance < reach else { continue }
-            guard nearest == nil || distance < nearest!.distance else { continue }
-            let away = fixture.center - closest
-            let forward = away.length > 1e-6 ? away.normalized : wall.direction.perpendicular
-            nearest = (distance, forward)
-        }
-        guard let forward = nearest?.forward else { return nil }
-
-        // Plan (x, y) maps to scene (x, -y), and a model's front is its local
-        // -Z, which a yaw rotation sends to (-sin, 0, -cos).
-        return atan2(-forward.x, forward.y)
-    }
-
-    /// Pieces that stand against a wall in a real room.
-    static func backsToWall(_ category: FixtureCategory) -> Bool {
-        switch category {
-        case .sofa, .bed, .refrigerator, .stove, .oven, .dishwasher, .washerDryer,
-             .toilet, .sink, .vanity, .cabinetBase, .cabinetUpper, .storage,
-             .television, .mirror, .bathtub, .shower, .fireplace, .medicineCabinet,
-             .radiator:
-            return true
-        default:
-            return false
-        }
     }
 }

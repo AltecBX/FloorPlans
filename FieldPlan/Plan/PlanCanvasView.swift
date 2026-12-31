@@ -53,17 +53,25 @@ struct PlanCanvasView: View {
                     fit(size: geo.size)
                 }
             }
-            .onAppear {
-                if !didFit {
-                    fit(size: geo.size)
-                    didFit = true
-                }
-            }
+            .onAppear { fitOnce(size: geo.size) }
+            // The plan is often read from disk after this view is on screen.
+            // Fitting the empty drawing would leave the real one off the edge.
+            .onChange(of: scene.bounds) { _, _ in fitOnce(size: geo.size) }
             .onChange(of: geo.size) { _, newSize in
+                fitOnce(size: newSize)
                 transform.viewCenter = CGPoint(x: newSize.width / 2, y: newSize.height / 2)
             }
         }
         .clipped()
+    }
+
+    /// Fits the first drawing there is anything in; after that the view is the
+    /// user's to move.
+    private func fitOnce(size: CGSize) {
+        guard !didFit, !scene.bounds.isNull, scene.bounds.width > 0.01, scene.bounds.height > 0.01,
+              size.width > 1, size.height > 1 else { return }
+        fit(size: size)
+        didFit = true
     }
 
     private func fit(size: CGSize) {

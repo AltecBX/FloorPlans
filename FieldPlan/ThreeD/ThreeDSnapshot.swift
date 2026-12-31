@@ -21,7 +21,8 @@ enum ThreeDSnapshot {
         levels: [LevelGeometry],
         mode: PlanRenderMode = .existing,
         size: CGSize = CGSize(width: 1600, height: 1200),
-        showFurniture: Bool = true
+        showFurniture: Bool = true,
+        preset: ThreeDCameraPreset = .dollhouse
     ) -> UIImage? {
         guard levels.contains(where: { !$0.walls.isEmpty || !$0.rooms.isEmpty }) else { return nil }
         guard let device = MTLCreateSystemDefaultDevice() else {
@@ -35,9 +36,10 @@ enum ThreeDSnapshot {
         configuration.furniture = showFurniture
         // The 2D plan beside it carries the names.
         configuration.labels = false
+        configuration.ceilings = preset == .walk
         dollhouse.update(levels: levels, version: 1, configuration: configuration)
         dollhouse.scene.background.contents = UIColor.white
-        dollhouse.placeCamera(.dollhouse, aspect: Float(size.width / max(size.height, 1)))
+        dollhouse.placeCamera(preset, aspect: Float(size.width / max(size.height, 1)))
 
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = dollhouse.scene

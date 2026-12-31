@@ -321,3 +321,36 @@ final class DollhouseBuilderTests: XCTestCase {
         XCTAssertNil(decoded?.elevation)
     }
 }
+
+final class FixturePoseTests: XCTestCase {
+
+    /// The four corners a posed piece covers.
+    private func corners(_ fixture: FixtureItem, _ pose: FixtureMounting.Pose) -> [Vec2] {
+        FixtureItem(category: fixture.category, center: fixture.center,
+                    size: Vec2(pose.width, pose.depth), rotation: pose.rotation).corners
+    }
+
+    func testAPieceNeverLeavesTheFootprintThatWasMeasured() {
+        let level = SampleFixtures.apartment()
+        for fixture in level.fixtures {
+            let pose = FixtureMounting.pose(of: fixture, in: level)
+            for corner in corners(fixture, pose) {
+                XCTAssertTrue(fixture.corners.contains { $0.distance(to: corner) < 1e-9 }, "\(fixture.displayName) moved")
+            }
+        }
+    }
+
+    func testBacksGoToTheWall() {
+        let level = SampleFixtures.apartment()
+        // The base run stands on the east wall, 8' long up the plan.
+        let run = level.fixtures.first { $0.category == .cabinetBase }!
+        let pose = FixtureMounting.pose(of: run, in: level)
+        XCTAssertEqual(pose.width, run.size.y, accuracy: 1e-9, "its width is the long side")
+        let front = Vec2(0, 1).rotated(by: pose.rotation)
+        XCTAssertEqual(front.x, -1, accuracy: 1e-9, "and it faces west, into the kitchen")
+
+        // Free-standing things are left as scanned.
+        let table = level.fixtures.first { $0.category == .table }!
+        XCTAssertEqual(FixtureMounting.pose(of: table, in: level).rotation, table.rotation)
+    }
+}

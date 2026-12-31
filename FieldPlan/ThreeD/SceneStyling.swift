@@ -130,6 +130,23 @@ enum SceneStyling {
     /// larger than the model, so the whole of every shadow is crisp: a
     /// frustum left at the origin, or sized for a city block, gives soft,
     /// clipped or missing shadows.
+    /// The numbers that set the mood, together so they can be compared.
+    /// SceneKit's 1000 lights a white surface to white, so sun and sky are
+    /// balanced to share that rather than each spend all of it.
+    struct Tuning {
+        var sun: CGFloat = 900
+        var fill: CGFloat = 110
+        var ambient: CGFloat = 0
+        var sky: CGFloat = 0.6
+        var shadowMode: SCNShadowMode = .forward
+        var shadowRadius: CGFloat = 3
+        var shadowStrength: CGFloat = 0.6
+        var fitsShadowAutomatically = false
+        var occlusion: CGFloat = 0.5
+        var exposure: CGFloat = 0
+    }
+    static var tuning = Tuning()
+
     static func lightingRig(center: SIMD3<Float>, radius: Float, groundY: Float) -> SCNNode {
         let rig = SCNNode()
         rig.name = "lighting"
@@ -137,15 +154,15 @@ enum SceneStyling {
 
         let sun = SCNLight()
         sun.type = .directional
-        sun.intensity = 1500
+        sun.intensity = tuning.sun
         sun.temperature = 5400
         sun.castsShadow = true
-        sun.shadowMode = .deferred
+        sun.shadowMode = tuning.shadowMode
         sun.shadowMapSize = CGSize(width: 4096, height: 4096)
         sun.shadowSampleCount = 16
-        sun.shadowRadius = 2.5
-        sun.shadowColor = UIColor(white: 0, alpha: 0.55)
-        sun.automaticallyAdjustsShadowProjection = false
+        sun.shadowRadius = tuning.shadowRadius
+        sun.shadowColor = UIColor(white: 0, alpha: tuning.shadowStrength)
+        sun.automaticallyAdjustsShadowProjection = tuning.fitsShadowAutomatically
         sun.orthographicScale = Double(r * 1.15)
         sun.zNear = 0.1
         sun.zFar = CGFloat(r * 8)
@@ -161,7 +178,7 @@ enum SceneStyling {
         // Fill from the opposite side: shadowed faces read as shade, not soot.
         let fill = SCNLight()
         fill.type = .directional
-        fill.intensity = 280
+        fill.intensity = tuning.fill
         fill.temperature = 7200
         let fillNode = SCNNode()
         fillNode.light = fill
@@ -171,7 +188,7 @@ enum SceneStyling {
 
         let ambient = SCNLight()
         ambient.type = .ambient
-        ambient.intensity = 110
+        ambient.intensity = tuning.ambient
         ambient.color = UIColor(white: 1, alpha: 1)
         let ambientNode = SCNNode()
         ambientNode.light = ambient
@@ -198,7 +215,7 @@ enum SceneStyling {
     /// warm grey below — enough for glass, metal and satin paint to read.
     static func applyEnvironment(to scene: SCNScene, background: UIColor) {
         scene.lightingEnvironment.contents = environment
-        scene.lightingEnvironment.intensity = 1.15
+        scene.lightingEnvironment.intensity = tuning.sky
         scene.background.contents = background
     }
 
@@ -211,9 +228,9 @@ enum SceneStyling {
     static func styleCamera(_ camera: SCNCamera, interior: Bool = false) {
         camera.wantsHDR = true
         camera.wantsExposureAdaptation = false
-        camera.exposureOffset = interior ? 0.15 : -0.05
+        camera.exposureOffset = tuning.exposure + (interior ? 0.2 : 0)
         camera.bloomIntensity = 0
-        camera.screenSpaceAmbientOcclusionIntensity = interior ? 0.9 : 0.75
+        camera.screenSpaceAmbientOcclusionIntensity = tuning.occlusion * (interior ? 1.3 : 1)
         camera.screenSpaceAmbientOcclusionRadius = interior ? 0.35 : 0.22
         camera.screenSpaceAmbientOcclusionBias = 0.02
         camera.screenSpaceAmbientOcclusionDepthThreshold = 0.2

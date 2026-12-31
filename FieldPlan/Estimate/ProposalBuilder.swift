@@ -233,7 +233,9 @@ enum ProposalBuilder {
                 pen.write(book.exclusions, Ink.body)
             }
             if !book.terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                pen.heading("Terms")
+                // Short terms stay on the page with the signatures under them.
+                let height = pen.height(pen.attributed(book.terms, Ink.body), width: pen.width)
+                pen.heading("Terms", keep: options.signatures && height < 260 ? height + 130 : 40)
                 pen.write(book.terms, Ink.body)
             }
 

@@ -46,6 +46,7 @@ public enum QACode: String, Codable, CaseIterable, Sendable {
     case invalidArea
     case noRooms
     case noWalls
+    case scanWarning
 
     public var displayName: String {
         switch self {
@@ -65,6 +66,7 @@ public enum QACode: String, Codable, CaseIterable, Sendable {
         case .invalidArea: return "Invalid Calculated Area"
         case .noRooms: return "No Rooms Defined"
         case .noWalls: return "No Walls Captured"
+        case .scanWarning: return "Check the Scan"
         }
     }
 }
@@ -256,6 +258,14 @@ public enum QAEngine {
                     "\(room.name) has no ceiling height.",
                     element: room.id, location: room.labelPoint)
             }
+        }
+
+        // What the scan itself could not settle, until somebody looks. The
+        // finding keeps the warning's id so it can be dismissed.
+        for warning in level.scanWarnings ?? [] {
+            findings.append(QAFinding(
+                id: warning.id, code: .scanWarning, severity: .review, message: warning.message,
+                levelID: level.id, elementID: warning.elementID, location: warning.location))
         }
 
         return findings.sorted { $0.severity > $1.severity }

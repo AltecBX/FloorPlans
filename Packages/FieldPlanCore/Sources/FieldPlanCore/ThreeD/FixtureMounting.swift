@@ -59,4 +59,71 @@ public enum FixtureMounting {
         case .custom: return (0.9, 0)
         }
     }
+
+    // MARK: Which way it faces
+
+    /// How a piece is drawn: its turn (radians, counter-clockwise on the plan)
+    /// and the width and depth that go with that turn. A piece at zero has its
+    /// back toward the bottom of the plan and faces up it.
+    public struct Pose: Hashable, Sendable {
+        public var rotation: Double
+        public var width: Double
+        public var depth: Double
+    }
+
+    /// Turns a piece so its back is to the wall it stands against, without
+    /// ever moving it off the footprint that was measured.
+    ///
+    /// A scan reports a box with no front. Only the four turns that keep the
+    /// box where it is are considered; among those, the one facing away from
+    /// the nearest wall wins, unless it would put the back on the wrong side
+    /// for the piece: a cabinet run backs onto its long side, a bed and a
+    /// toilet onto their short one.
+    public static func pose(of fixture: FixtureItem, in level: LevelGeometry) -> Pose {
+        let asScanned = Pose(rotation: fixture.rotation, width: fixture.size.x, depth: fixture.size.y)
+        guard let shape = backs[fixture.category] else { return asScanned }
+
+        let reach = max(fixture.size.x, fixture.size.y) * 0.75 + 0.35
+        var nearest: (distance: Double, away: Vec2)?
+        for wall in level.walls where wall.changeStatus != .demolish {
+            let closest = GeometryOps.closestPointOnSegment(fixture.center, wall.start, wall.end)
+            let distance = fixture.center.distance(to: closest)
+            guard distance < reach, distance < nearest?.distance ?? .infinity else { continue }
+            let away = fixture.center - closest
+            nearest = (distance, away.length > 1e-6 ? away.normalized : wall.direction.perpendicular)
+        }
+        guard let away = nearest?.away else { return asScanned }
+
+        var best = asScanned
+        var bestScore = -Double.infinity
+        for quarter in 0..<4 {
+            let rotation = fixture.rotation + Double(quarter) * .pi / 2
+            let swapped = quarter % 2 == 1
+            let pose = Pose(rotation: rotation,
+                            width: swapped ? fixture.size.y : fixture.size.x,
+                            depth: swapped ? fixture.size.x : fixture.size.y)
+            var score = Vec2(0, 1).rotated(by: rotation).dot(away)
+            switch shape {
+            case .long: if pose.depth > pose.width * 1.15 { score -= 1.5 }
+            case .short: if pose.width > pose.depth * 1.15 { score -= 1.5 }
+            case .either: break
+            }
+            if score > bestScore + 1e-9 {
+                bestScore = score
+                best = pose
+            }
+        }
+        return best
+    }
+
+    private enum Back { case long, short, either }
+
+    /// Pieces that stand against a wall, and which side goes against it.
+    private static let backs: [FixtureCategory: Back] = [
+        .sofa: .long, .cabinetBase: .long, .cabinetUpper: .long, .storage: .long, .television: .long,
+        .mirror: .long, .medicineCabinet: .long, .radiator: .long, .fireplace: .long, .bathtub: .long,
+        .bed: .short, .toilet: .short,
+        .refrigerator: .either, .stove: .either, .oven: .either, .dishwasher: .either, .washerDryer: .either,
+        .sink: .either, .vanity: .either, .shower: .either,
+    ]
 }
