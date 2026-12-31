@@ -61,6 +61,7 @@ public struct ContractorQuantities: Codable, Hashable, Identifiable, Sendable {
         let calc = RoomCalculations.compute(room: room, in: level)
         let walls = level.walls(for: room)
         let height = calc.ceilingHeight ?? walls.map(\.height).max() ?? 2.4384
+        let faces = RoomFaces.compute(room: room, in: level).faces
         let inRoom = level.fixtures.filter { fixture in
             fixture.roomID == room.id
                 || (fixture.roomID == nil && room.polygon.count >= 3
@@ -88,9 +89,9 @@ public struct ContractorQuantities: Codable, Hashable, Identifiable, Sendable {
             perimeter: calc.perimeter,
             baseboardLength: calc.baseMoldingLength,
             crownLength: calc.crownMoldingLength,
-            wallTileArea: wallArea(room: room, calc: calc, walls: walls, upTo: tileHeight),
+            wallTileArea: faces.reduce(0) { $0 + $1.netArea(upTo: tileHeight) },
             tileHeight: tileHeight,
-            wainscotArea: wallArea(room: room, calc: calc, walls: walls, upTo: wainscotHeight),
+            wainscotArea: faces.reduce(0) { $0 + $1.netArea(upTo: wainscotHeight) },
             wainscotHeight: wainscotHeight,
             volume: calc.floorArea * height,
             doorCount: calc.doorCount,
@@ -99,43 +100,6 @@ public struct ContractorQuantities: Codable, Hashable, Identifiable, Sendable {
             fixtureCounts: counts,
             demolishedFixtureCounts: demolished,
             isWetRoom: wet.contains(room.type))
-    }
-
-    /// Net wall area between the floor and `limit`: each painted face's
-    /// length × min(limit, wall height), less the part of every opening that
-    /// lies below the limit.
-    static func wallArea(room: RoomShape, calc: RoomCalculations, walls: [Wall], upTo limit: Double) -> Double {
-        guard limit > 0 else { return 0 }
-        var gross = 0.0
-        let fallback = calc.ceilingHeight ?? walls.map(\.height).max() ?? limit
-        if room.polygon.count >= 3, !walls.isEmpty {
-            let polygon = room.polygon
-            let n = polygon.count
-            for i in 0..<n {
-                let a = polygon[i]
-                let b = polygon[(i + 1) % n]
-                let mid = a.midpoint(b)
-                let along = walls.min {
-                    GeometryOps.distanceToSegment(mid, $0.start, $0.end) < GeometryOps.distanceToSegment(mid, $1.start, $1.end)
-                }
-                let wallHeight = along.flatMap {
-                    GeometryOps.distanceToSegment(mid, $0.start, $0.end) <= 0.4 ? $0.height : nil
-                } ?? fallback
-                gross += a.distance(to: b) * min(limit, wallHeight)
-            }
-        } else {
-            gross = calc.perimeter * min(limit, fallback)
-        }
-        var openings = 0.0
-        for wall in walls {
-            for opening in wall.openings {
-                let bottom = opening.kind == .window ? opening.sillHeight : 0
-                let top = min(bottom + opening.height, wall.height)
-                let covered = max(0, min(top, limit) - bottom)
-                openings += min(opening.width, wall.length) * covered
-            }
-        }
-        return max(0, gross - openings)
     }
 }
 
@@ -161,6 +125,9 @@ public struct ContractorSummary: Codable, Hashable, Sendable {
     public static func compute(levels: [LevelGeometry]) -> ContractorSummary {
         var summary = ContractorSummary()
         for level in levels {
+            let counts = OpeningCounts(level: level)
+            summary.doorCount += counts.doors
+            summary.windowCount += counts.windows
             for room in level.rooms {
                 let q = ContractorQuantities.compute(room: room, in: level)
                 summary.rooms.append(q)
@@ -172,8 +139,6 @@ public struct ContractorSummary: Codable, Hashable, Sendable {
                 summary.volume += q.volume
                 summary.baseboardLength += q.baseboardLength
                 summary.crownLength += q.crownLength
-                summary.doorCount += q.doorCount
-                summary.windowCount += q.windowCount
                 for (key, n) in q.fixtureCounts { summary.fixtureCounts[key, default: 0] += n }
                 for (key, n) in q.demolishedFixtureCounts { summary.demolishedFixtureCounts[key, default: 0] += n }
             }

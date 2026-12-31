@@ -234,17 +234,27 @@ public enum TakeoffCalculator {
             return map
         }()
 
+        // Trim and counts have no surface of their own to tick, so the rooms
+        // with anything ticked are the scope; none ticked means every room.
+        let scopedByRoom: Set<TakeoffMeasure> = [.baseboardLength, .perimeterLength, .doorCount, .windowCount]
+        let anyTicked = item.selections.contains(where: \.selectsAnything)
+        // A door between two rooms in scope is still one door.
+        var countedOpenings: Set<UUID> = []
+
         for selection in item.selections {
             guard let (room, level) = roomsByID[selection.roomID] else { continue }
+            if anyTicked && !selection.selectsAnything { continue }
+            if !anyTicked && !scopedByRoom.contains(measure) { continue }
             let calc = RoomCalculations.compute(room: room, in: level)
             roomNames.append(room.name)
 
             let selectedWallArea: Double = {
                 // Every wall: the room's own net wall area, measured along
-                // its painted faces. A subset: those walls' own net areas.
+                // its painted faces. A subset: this room's side of those walls.
                 if selection.includeAllWalls { return calc.netWallArea }
-                let walls = level.walls(for: room)
-                return walls.filter { selection.wallIDs.contains($0.id) }.reduce(0) { $0 + $1.netArea }
+                return RoomFaces.compute(room: room, in: level).faces
+                    .filter { $0.wallID.map(selection.wallIDs.contains) ?? false }
+                    .reduce(0) { $0 + $1.netArea }
             }()
 
             switch measure {
@@ -264,9 +274,9 @@ public enum TakeoffCalculator {
             case .linearLength:
                 break // manual only
             case .doorCount:
-                baseMetric += Double(calc.doorCount)
+                baseMetric += Double(newOpenings(.door, room: room, level: level, counted: &countedOpenings))
             case .windowCount:
-                baseMetric += Double(calc.windowCount)
+                baseMetric += Double(newOpenings(.window, room: room, level: level, counted: &countedOpenings))
             case .custom:
                 break
             }
@@ -313,6 +323,16 @@ public enum TakeoffCalculator {
             isManualOverride: isManual,
             notes: item.notes
         )
+    }
+
+    private static func newOpenings(
+        _ kind: OpeningKind, room: RoomShape, level: LevelGeometry, counted: inout Set<UUID>
+    ) -> Int {
+        let ids = RoomFaces.compute(room: room, in: level).faces
+            .flatMap(\.openings).filter { $0.isCounted && $0.opening.kind == kind }.map(\.opening.id)
+        let fresh = Set(ids).subtracting(counted)
+        counted.formUnion(fresh)
+        return fresh.count
     }
 
     /// Computes lines for all non-excluded items.

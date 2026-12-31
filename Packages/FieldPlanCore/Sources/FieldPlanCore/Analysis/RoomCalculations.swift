@@ -21,6 +21,11 @@ public struct RoomCalculations: Codable, Hashable, Sendable {
     public var windowCount: Int
     public var openingCount: Int
     public var closetCount: Int
+    /// Part of the baseboard run hidden by cabinets, a tub or a shower (m).
+    /// Not taken out of `baseMoldingLength`; an estimate takes it out and says so.
+    public var builtInBaseLength: Double = 0
+    /// Boundary with no wall standing on it (m): open plan, or a wall removed.
+    public var openSideLength: Double = 0
 
     public init(
         roomID: UUID,
@@ -60,93 +65,67 @@ public struct RoomCalculations: Codable, Hashable, Sendable {
 
     /// Computes all quantities for one room from the level geometry.
     ///
-    /// Wall areas are the room's *interior faces*: each edge of the room
-    /// polygon times the height of the wall along it (a contractor paints and
-    /// tiles faces, not centerlines). Openings come from the bounding walls.
-    /// A room with no polygon falls back to its walls' lengths, and one with
-    /// no walls to perimeter × ceiling height.
-    public static func compute(room: RoomShape, in level: LevelGeometry) -> RoomCalculations {
+    /// Wall areas are the room's *interior faces* (`RoomFaces`): a contractor
+    /// paints and tiles faces, not centerlines, and an opening comes off only
+    /// the rooms it is actually in. The default phase is the finished job, so
+    /// a proposed plan leaves out what is demolished and includes what is new;
+    /// existing conditions have neither, and read the same either way.
+    public static func compute(
+        room: RoomShape, in level: LevelGeometry, phase: ConstructionPhase = .finished
+    ) -> RoomCalculations {
         var calc = RoomCalculations(roomID: room.id)
         calc.floorArea = room.floorArea
         calc.ceilingArea = room.floorArea
         calc.perimeter = room.perimeter
+        calc.ceilingHeight = room.ceilingHeight ?? level.walls(for: room).map(\.height).max()
 
-        let walls = level.walls(for: room)
-
-        // Ceiling height: explicit value wins, then tallest bounding wall.
-        if let h = room.ceilingHeight {
-            calc.ceilingHeight = h
-        } else if let tallest = walls.map(\.height).max() {
-            calc.ceilingHeight = tallest
+        let result = RoomFaces.compute(room: room, in: level, phase: phase)
+        calc.openSideLength = result.openSideLength
+        let polygon = room.polygon
+        if polygon.count >= 3 {
+            calc.wallLengths = polygon.indices.map { polygon[$0].distance(to: polygon[($0 + 1) % polygon.count]) }
         }
 
-        if !walls.isEmpty {
-            let polygon = room.polygon
-            if polygon.count >= 3 {
-                let n = polygon.count
-                var lengths: [Double] = []
-                var gross = 0.0
-                let fallbackHeight = calc.ceilingHeight ?? walls.map(\.height).max() ?? 0
-                for i in 0..<n {
-                    let a = polygon[i]
-                    let b = polygon[(i + 1) % n]
-                    let length = a.distance(to: b)
-                    let mid = a.midpoint(b)
-                    // The wall along this face, if one is close enough.
-                    let along = walls.min {
-                        GeometryOps.distanceToSegment(mid, $0.start, $0.end) < GeometryOps.distanceToSegment(mid, $1.start, $1.end)
-                    }
-                    let height = along.flatMap {
-                        GeometryOps.distanceToSegment(mid, $0.start, $0.end) <= 0.4 ? $0.height : nil
-                    } ?? fallbackHeight
-                    lengths.append(length)
-                    gross += length * height
-                }
-                calc.wallLengths = lengths
-                calc.grossWallArea = gross
-            } else {
-                calc.wallLengths = walls.map(\.length)
-                calc.grossWallArea = walls.reduce(0) { $0 + $1.grossArea }
-            }
-            var windowArea = 0.0
-            var doorArea = 0.0
-            var doors = 0
-            var windows = 0
-            var openings = 0
-            var floorOpeningWidth = 0.0
-            for wall in walls {
-                for o in wall.openings {
-                    let area = max(0, min(o.width, wall.length)) * max(0, min(o.height, wall.height))
-                    switch o.kind {
-                    case .window:
-                        windowArea += area
-                        windows += 1
-                    case .door:
-                        doorArea += area
-                        doors += 1
-                    case .opening:
-                        doorArea += area
-                        openings += 1
-                    }
-                }
-                floorOpeningWidth += wall.floorOpeningWidth
-            }
-            calc.windowArea = windowArea
-            calc.doorAndOpeningArea = doorArea
-            calc.netWallArea = max(0, calc.grossWallArea - windowArea - doorArea)
-            calc.baseMoldingLength = max(0, calc.perimeter - floorOpeningWidth)
-            calc.doorCount = doors
-            calc.windowCount = windows
-            calc.openingCount = openings
-        } else if let h = calc.ceilingHeight {
-            calc.grossWallArea = calc.perimeter * h
-            calc.netWallArea = calc.grossWallArea
-            calc.baseMoldingLength = calc.perimeter
-        } else {
-            calc.baseMoldingLength = calc.perimeter
+        // Walls on record but no outline yet: the walls' own faces.
+        guard !result.faces.isEmpty || polygon.count >= 3 else {
+            let walls = level.walls(for: room).filter { phase.includes($0.changeStatus) }
+            calc.wallLengths = walls.map(\.length)
+            calc.grossWallArea = walls.reduce(0) { $0 + $1.grossArea }
+            let openings = walls.flatMap(\.openings).filter { phase.includes($0.changeStatus) }
+            calc.windowArea = openings.filter { $0.kind == .window }.reduce(0) { $0 + $1.width * $1.height }
+            calc.doorAndOpeningArea = openings.filter { $0.kind != .window }.reduce(0) { $0 + $1.width * $1.height }
+            calc.netWallArea = max(0, calc.grossWallArea - calc.windowArea - calc.doorAndOpeningArea)
+            calc.baseMoldingLength = max(0, calc.perimeter - walls.reduce(0) { $0 + $1.floorOpeningWidth })
+            calc.crownMoldingLength = calc.perimeter
+            calc.doorCount = openings.filter { $0.kind == .door }.count
+            calc.windowCount = openings.filter { $0.kind == .window }.count
+            calc.openingCount = openings.filter { $0.kind == .opening }.count
+            return calc
         }
 
-        calc.crownMoldingLength = calc.perimeter
+        for face in result.faces {
+            calc.grossWallArea += face.grossArea
+            calc.netWallArea += face.netArea
+            calc.baseMoldingLength += max(0, face.length - face.floorOpeningWidth)
+            calc.builtInBaseLength += face.builtInLength
+            // Crown runs over a doorway but stops at an opening cut to the ceiling.
+            calc.crownMoldingLength += face.length - face.openings
+                .filter { $0.top >= face.height - 0.02 && $0.opening.kind == .opening }
+                .reduce(0) { $0 + $1.width }
+            for cut in face.openings {
+                if cut.opening.kind == .window {
+                    calc.windowArea += cut.area
+                } else {
+                    calc.doorAndOpeningArea += cut.area
+                }
+                guard cut.isCounted else { continue }
+                switch cut.opening.kind {
+                case .door: calc.doorCount += 1
+                case .window: calc.windowCount += 1
+                case .opening: calc.openingCount += 1
+                }
+            }
+        }
 
         // Closets adjacent to this room (closet-type rooms sharing an edge).
         calc.closetCount = level.rooms.filter { other in
@@ -191,10 +170,32 @@ public struct ProjectSummaryStats: Codable, Hashable, Sendable {
                 stats.totalCeilingArea += calc.ceilingArea
                 stats.totalBaseboardLength += calc.baseMoldingLength
                 stats.totalCrownLength += calc.crownMoldingLength
-                stats.totalDoors += calc.doorCount
-                stats.totalWindows += calc.windowCount
             }
+            // Counted on the walls, not room by room: a door between two
+            // rooms is one door to buy.
+            let counts = OpeningCounts(level: level)
+            stats.totalDoors += counts.doors
+            stats.totalWindows += counts.windows
         }
         return stats
+    }
+}
+
+/// Doors, windows and cased openings on a level, each counted once.
+public struct OpeningCounts: Hashable, Sendable {
+    public var doors = 0
+    public var windows = 0
+    public var openings = 0
+
+    public init(level: LevelGeometry, phase: ConstructionPhase = .finished) {
+        for wall in level.walls where phase.includes(wall.changeStatus) {
+            for opening in wall.openings where phase.includes(opening.changeStatus) {
+                switch opening.kind {
+                case .door: doors += 1
+                case .window: windows += 1
+                case .opening: openings += 1
+                }
+            }
+        }
     }
 }
