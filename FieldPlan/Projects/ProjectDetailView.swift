@@ -1,113 +1,81 @@
 import SwiftUI
 import SwiftData
+import UIKit
 import FieldPlanCore
 
-/// Project hub: every major workflow is one tap away (spec §44).
+/// The job on one page: what it looks like, the one thing to do next, and
+/// everything else in the order a job runs — measure, plan, price, share.
 struct ProjectDetailView: View {
     @Environment(\.modelContext) private var context
     @Bindable var project: ProjectRecord
 
     @State private var showEdit = false
     @State private var showJobsite = false
-    @State private var summary: ProjectSummaryStats? = nil
-    @State private var qaStatus: QASeverity = .pass
+    @State private var facts = JobFacts()
     @State private var loadError: String? = nil
 
-    private let columns = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
+    /// Read once when the page appears, not on every redraw.
+    struct JobFacts {
+        var loaded = false
+        var levels: [LevelGeometry] = []
+        var planName = ""
+        var stats = ProjectSummaryStats()
+        var preview: UIImage? = nil
+        var visitLeft = 0
+        var problems = 0
+        var estimateStarted = false
+        var estimateTotal = 0.0
+        var pricesMissing = 0
+        var proposedAt: Date? = nil
+
+        var hasRooms: Bool { levels.contains { !$0.rooms.isEmpty } }
+    }
+
+    private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
+            VStack(spacing: 18) {
                 header
-
-                // Primary action.
-                NavigationLink {
-                    ScanFlowView(project: project)
-                } label: {
-                    Label("Scan Property", systemImage: "camera.metering.matrix")
+                if facts.loaded { nextStep }
+                if facts.hasRooms { planCard }
+                group("Measure") {
+                    tile("Scan", "camera.metering.matrix") { ScanFlowView(project: project) }
+                    tile("Photos", "photo.on.rectangle", badge: count(project.photos.count)) { PhotosScreen(project: project) }
+                    tile("Notes", "note.text", badge: count(project.noteRecords.count)) { NotesScreen(project: project) }
+                    tile("Measurements", "ruler", badge: count(project.measurements.count)) { MeasurementsScreen(project: project) }
+                    tile("Job Check", "checklist", badge: facts.problems > 0 ? "\(facts.problems) to look at" : nil,
+                         tint: facts.problems > 0 ? .orange : .accentColor) { JobCheckScreen(project: project) }
+                    Button { showJobsite = true } label: {
+                        ActionTile(title: "Big Buttons", systemImage: "hammer.fill", tint: .orange)
+                    }
+                    .accessibilityLabel("Jobsite mode with big buttons")
                 }
-                .buttonStyle(BigButtonStyle())
-                .padding(.horizontal)
-
-                LazyVGrid(columns: columns, spacing: 10) {
-                    NavigationLink {
-                        FloorPlanScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Floor Plan", systemImage: "square.grid.3x3.topleft.filled",
-                                   badge: qaStatus == .pass ? nil : "QA: \(qaStatus.displayName)",
-                                   tint: qaStatus == .pass ? .accentColor : AppTheme.severityColor(qaStatus))
-                    }
-                    NavigationLink {
-                        ThreeDViewerScreen(project: project)
-                    } label: {
-                        ActionTile(title: "3D View", systemImage: "cube.transparent")
-                    }
-                    NavigationLink {
-                        MeasurementsScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Measure", systemImage: "ruler",
-                                   badge: "\(project.measurements.count)")
-                    }
-                    NavigationLink {
-                        PhotosScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Photos", systemImage: "photo.on.rectangle",
-                                   badge: "\(project.photos.count)")
-                    }
-                    NavigationLink {
-                        NotesScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Notes", systemImage: "note.text",
-                                   badge: "\(project.noteRecords.count)")
-                    }
-                    NavigationLink {
+                group("Plan") {
+                    tile("Floor Plan", "square.grid.3x3.topleft.filled") { FloorPlanScreen(project: project) }
+                    tile("3D View", "cube.transparent") { ThreeDViewerScreen(project: project) }
+                    tile("Before & After", "square.stack.3d.up", badge: project.snapshots.count > 1 ? "\(project.snapshots.count) plans" : nil) {
                         PlanVersionsScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Plan Versions", systemImage: "square.stack.3d.up",
-                                   badge: "\(project.snapshots.count)")
                     }
-                    NavigationLink {
-                        TakeoffScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Takeoff", systemImage: "sum",
-                                   badge: "\(project.takeoffItems.count)")
-                    }
-                    NavigationLink {
-                        ReportScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Report", systemImage: "doc.richtext")
-                    }
-                    NavigationLink {
-                        ExportScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Export", systemImage: "square.and.arrow.up")
-                    }
-                    NavigationLink {
-                        AccuracyScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Accuracy", systemImage: "checkmark.seal")
-                    }
-                    NavigationLink {
-                        LevelsManagerView(project: project)
-                    } label: {
-                        ActionTile(title: "Levels", systemImage: "square.3.layers.3d")
-                    }
-                    NavigationLink {
-                        ValidationScreen(project: project)
-                    } label: {
-                        ActionTile(title: "Validation", systemImage: "scope",
-                                   badge: SettingsStore.shared.fieldValidationMode ? "ON" : nil,
-                                   tint: SettingsStore.shared.fieldValidationMode ? .orange : .accentColor)
-                    }
-                    Button {
-                        showJobsite = true
-                    } label: {
-                        ActionTile(title: "Jobsite Mode", systemImage: "hammer.fill", tint: .orange)
-                    }
+                    tile("Floors & Rooms", "square.3.layers.3d", badge: count(facts.stats.totalRooms)) { LevelsManagerView(project: project) }
                 }
-                .padding(.horizontal)
-
-                summarySection
+                group("Price") {
+                    tile("Estimate", "dollarsign.circle.fill",
+                         badge: facts.estimateTotal > 0 ? Money.string(facts.estimateTotal, cents: false) : nil, tint: .green) {
+                        EstimateScreen(project: project)
+                    }
+                    tile("Quantities", "sum", badge: count(project.takeoffItems.count)) { TakeoffScreen(project: project) }
+                }
+                group("Share") {
+                    tile("Report", "doc.richtext") { ReportScreen(project: project) }
+                    tile("Export Files", "square.and.arrow.up") { ExportScreen(project: project) }
+                }
+                group("Accuracy") {
+                    tile("Tape Tests", "checkmark.seal", badge: count(project.accuracyTests.count)) { AccuracyScreen(project: project) }
+                    tile("Scan Testing", "scope", badge: SettingsStore.shared.fieldValidationMode ? "ON" : nil,
+                         tint: SettingsStore.shared.fieldValidationMode ? .orange : .accentColor) { ValidationScreen(project: project) }
+                }
+                if facts.hasRooms { summarySection }
             }
             .padding(.vertical)
         }
@@ -119,102 +87,247 @@ struct ProjectDetailView: View {
                 Button("Edit") { showEdit = true }
             }
         }
-        .sheet(isPresented: $showEdit) {
-            ProjectFormView(existing: project)
-        }
-        .fullScreenCover(isPresented: $showJobsite) {
-            JobsiteView(project: project)
-        }
-        .alert("Error", isPresented: .constant(loadError != nil)) {
-            Button("OK") { loadError = nil }
+        .sheet(isPresented: $showEdit) { ProjectFormView(existing: project) }
+        .fullScreenCover(isPresented: $showJobsite, onDismiss: refresh) { JobsiteView(project: project) }
+        .alert("Error", isPresented: Binding(get: { loadError != nil }, set: { if !$0 { loadError = nil } })) {
+            Button("OK") {}
         } message: {
             Text(loadError ?? "")
         }
         .onAppear {
             project.lastOpenedAt = Date()
             try? context.save()
-            refreshSummary()
+            refresh()
         }
     }
 
+    // MARK: Pieces
+
+    private func count(_ n: Int) -> String? { n > 0 ? "\(n)" : nil }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: columns, spacing: 10, content: content)
+        }
+        .padding(.horizontal)
+    }
+
+    private func tile<Destination: View>(
+        _ title: String, _ image: String, badge: String? = nil, tint: Color = .accentColor,
+        @ViewBuilder to destination: @escaping () -> Destination
+    ) -> some View {
+        NavigationLink(destination: destination) {
+            ActionTile(title: title, systemImage: image, badge: badge, tint: tint)
+        }
+        .foregroundStyle(.primary)
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if !project.address.isEmpty {
-                        Text(project.address + (project.unit.isEmpty ? "" : ", \(project.unit)"))
-                            .font(.subheadline)
-                    }
                     if !project.clientName.isEmpty {
-                        Text(project.clientName)
+                        Text(project.clientName).font(.title3.weight(.semibold))
+                    }
+                    let address = [project.address, project.unit].filter { !$0.isEmpty }.joined(separator: ", ")
+                    if !address.isEmpty {
+                        Text(address)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                Menu {
-                    ForEach(ProjectStatus.allCases, id: \.self) { status in
-                        Button(status.displayName) {
-                            project.status = status
-                            project.updatedAt = Date()
-                            try? context.save()
-                        }
+                statusMenu
+            }
+            HStack(spacing: 10) {
+                if let url = link("tel:", project.clientPhone.filter { $0.isNumber || $0 == "+" }) {
+                    contactButton("Call", "phone.fill", url)
+                    if let sms = link("sms:", project.clientPhone.filter { $0.isNumber || $0 == "+" }) {
+                        contactButton("Text", "message.fill", sms)
                     }
-                } label: {
-                    Text(project.status.displayName)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(AppTheme.statusColor(project.status).opacity(0.18)))
-                        .foregroundStyle(AppTheme.statusColor(project.status))
                 }
-                .accessibilityLabel("Project status")
+                if let url = link("mailto:", project.clientEmail) { contactButton("Email", "envelope.fill", url) }
+                if !project.address.isEmpty,
+                   let query = project.address.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+                   let url = URL(string: "maps://?daddr=\(query)") {
+                    contactButton("Drive", "car.fill", url)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)
     }
 
-    @ViewBuilder
-    private var summarySection: some View {
-        if let summary {
-            let formatter = SettingsStore.shared.formatter
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Project Summary")
-                    .font(.headline)
-                StatRow(label: "Levels", value: "\(summary.totalLevels)")
-                StatRow(label: "Rooms", value: "\(summary.totalRooms)")
-                StatRow(label: "Floor Area", value: formatter.area(summary.totalFloorArea))
-                StatRow(label: "Net Wall Area", value: formatter.area(summary.totalNetWallArea))
-                StatRow(label: "Ceiling Area", value: formatter.area(summary.totalCeilingArea))
-                StatRow(label: "Baseboard", value: formatter.linearFeet(summary.totalBaseboardLength))
-                StatRow(label: "Doors / Windows", value: "\(summary.totalDoors) / \(summary.totalWindows)")
-                StatRow(label: "Photos", value: "\(project.photos.count)")
-                StatRow(label: "Measurements", value: "\(project.measurements.count)")
-                let unverifiedCritical = project.measurements.filter {
-                    $0.isCritical && $0.verificationRaw == VerificationStatus.unverified.rawValue
-                }.count
-                if unverifiedCritical > 0 {
-                    StatRow(label: "⚠ Unverified Critical", value: "\(unverifiedCritical)")
-                        .foregroundStyle(.orange)
-                }
-            }
-            .padding()
-            .background(RoundedRectangle(cornerRadius: AppTheme.corner)
-                .fill(Color(.secondarySystemGroupedBackground)))
-            .padding(.horizontal)
+    private func link(_ scheme: String, _ value: String) -> URL? {
+        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : URL(string: scheme + trimmed)
+    }
+
+    private func contactButton(_ title: String, _ image: String, _ url: URL) -> some View {
+        Link(destination: url) {
+            Label(title, systemImage: image)
+                .font(.subheadline.weight(.medium))
+                .labelStyle(.titleAndIcon)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.12)))
         }
     }
 
-    private func refreshSummary() {
+    private var statusMenu: some View {
+        Menu {
+            ForEach(ProjectStatus.allCases, id: \.self) { status in
+                Button(status.displayName) {
+                    project.status = status
+                    project.updatedAt = Date()
+                    do { try context.save() } catch { loadError = error.localizedDescription }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(project.status.displayName)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(AppTheme.statusColor(project.status).opacity(0.18)))
+            .foregroundStyle(AppTheme.statusColor(project.status))
+        }
+        .accessibilityLabel("Job status: \(project.status.displayName)")
+    }
+
+    // MARK: What to do next
+
+    /// One suggestion, worked out from where the job really is.
+    @ViewBuilder
+    private var nextStep: some View {
+        if !facts.hasRooms {
+            nextCard("Scan the property", "Walk each room with the phone. The plan draws itself.", "camera.metering.matrix") {
+                ScanFlowView(project: project)
+            }
+        } else if project.status == .lead && facts.visitLeft > 0 {
+            nextCard("Before you leave", "\(facts.visitLeft) thing\(facts.visitLeft == 1 ? "" : "s") left to check on site.", "checklist") {
+                JobCheckScreen(project: project)
+            }
+        } else if !facts.estimateStarted {
+            nextCard("Price this job", "Quantities come straight from your plan.", "dollarsign.circle.fill") {
+                EstimateScreen(project: project)
+            }
+        } else if facts.pricesMissing > 0 {
+            nextCard("Finish your prices", "\(facts.pricesMissing) still missing.", "dollarsign.circle.fill") {
+                EstimateScreen(project: project)
+            }
+        } else if facts.proposedAt == nil {
+            nextCard("Make the proposal", "Your total is \(Money.string(facts.estimateTotal)).", "signature") {
+                EstimateScreen(project: project)
+            }
+        }
+    }
+
+    private func nextCard<Destination: View>(
+        _ title: String, _ detail: String, _ image: String, @ViewBuilder to destination: @escaping () -> Destination
+    ) -> some View {
+        NavigationLink(destination: destination) {
+            HStack(spacing: 16) {
+                Image(systemName: image).font(.title)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("NEXT").font(.caption2.weight(.bold)).opacity(0.8)
+                    Text(title).font(.title3.weight(.bold))
+                    Text(detail).font(.subheadline).opacity(0.9).multilineTextAlignment(.leading)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.headline).opacity(0.8)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 18).fill(Color.accentColor.gradient))
+            .foregroundStyle(.white)
+        }
+        .padding(.horizontal)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Suggested next step")
+    }
+
+    private var planCard: some View {
+        NavigationLink {
+            FloorPlanScreen(project: project)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                if let preview = facts.preview {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 220)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white))
+                }
+                HStack {
+                    Text(facts.planName).font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("\(facts.stats.totalRooms) rooms · \(SettingsStore.shared.formatter.sheetArea(facts.stats.totalFloorArea))")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: AppTheme.corner).fill(Color(.secondarySystemGroupedBackground)))
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal)
+        .accessibilityLabel("Floor plan, \(facts.planName)")
+    }
+
+    private var summarySection: some View {
+        let formatter = SettingsStore.shared.formatter
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("At a Glance").font(.headline)
+            StatRow(label: "Floor area", value: formatter.area(facts.stats.totalFloorArea))
+            StatRow(label: "Walls to paint", value: formatter.area(facts.stats.totalNetWallArea))
+            StatRow(label: "Ceilings", value: formatter.area(facts.stats.totalCeilingArea))
+            StatRow(label: "Baseboard", value: formatter.linearFeet(facts.stats.totalBaseboardLength))
+            StatRow(label: "Doors / Windows", value: "\(facts.stats.totalDoors) / \(facts.stats.totalWindows)")
+        }
+        .padding()
+        .background(RoundedRectangle(cornerRadius: AppTheme.corner).fill(Color(.secondarySystemGroupedBackground)))
+        .padding(.horizontal)
+    }
+
+    // MARK: Loading
+
+    private func refresh() {
         do {
             let snapshot = try ProjectStore.shared.activeSnapshot(for: project, context: context)
-            summary = ProjectSummaryStats.compute(levels: snapshot.levels)
-            let findings = QAEngine.evaluate(snapshot: snapshot)
-            qaStatus = QAEngine.overallStatus(findings)
+            var new = JobFacts()
+            new.levels = snapshot.levels.sorted { $0.storyIndex < $1.storyIndex }
+            new.planName = snapshot.name
+            new.stats = ProjectSummaryStats.compute(levels: new.levels)
+            new.visitLeft = JobCheckScreen.visitItems(project: project, levels: new.levels).filter { !$0.isDone }.count
+            new.problems = JobCheck.findings(levels: new.levels).filter { $0.level == .problem }.count
+                + (new.hasRooms ? QAEngine.evaluate(snapshot: snapshot).filter { $0.severity == .fail }.count : 0)
+
+            let document = EstimateStore.shared.document(for: project.id)
+            new.estimateStarted = document.isStarted
+            new.proposedAt = document.proposedAt
+            if document.isStarted {
+                let estimate = Estimator.compute(document, levels: new.levels, book: EstimateStore.shared.book)
+                new.estimateTotal = estimate.total
+                new.pricesMissing = estimate.unpriced.count
+            }
+            if let level = new.levels.first(where: { !$0.rooms.isEmpty }) {
+                var options = PlanGenerator.Options()
+                options.formatter = SettingsStore.shared.formatter
+                options.showDimensions = false
+                options.showScaleBar = false
+                new.preview = PlanImageRenderer.image(for: PlanGenerator.scene(for: level, options: options), maxDimension: 1000)
+            }
+            new.loaded = true
+            facts = new
         } catch {
             loadError = error.localizedDescription
-            AppLog.store.error("Summary failed: \(error.localizedDescription)")
+            AppLog.store.error("Project page failed: \(error.localizedDescription)")
         }
     }
 }
