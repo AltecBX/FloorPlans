@@ -15,7 +15,7 @@ simulator and keeps a picture of each. Nothing is signed or uploaded to Apple.
 Until now "it builds" was only ever known on the owner's Mac.
 
 **Price** (`FieldPlanCore/Estimate/`, `FieldPlan/Estimate/`)
-- `WorkCatalog`: 45 kinds of work in 11 trades; `JobPackage` ticks the usual
+- `WorkCatalog`: 47 kinds of work in 11 trades; `JobPackage` ticks the usual
   ones in the right rooms. `WorkQuantities` reads each quantity off the plan
   and returns the sentence that explains it.
 - `Estimator`: price book (typed once, used on every job), per-job prices,
