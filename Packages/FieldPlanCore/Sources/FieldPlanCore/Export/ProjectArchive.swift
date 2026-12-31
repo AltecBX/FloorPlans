@@ -23,6 +23,9 @@ public struct PhotoMeta: Codable, Hashable, Identifiable, Sendable {
     public var planY: Double?
     public var planHeading: Double?
     public var scanSessionID: UUID?
+    /// The arrows, circles and text drawn over the photo. Carried here so a
+    /// backup keeps them; packages from build 17 and earlier have none.
+    public var annotationData: Data?
 
     public init(
         id: UUID = UUID(),
@@ -38,7 +41,8 @@ public struct PhotoMeta: Codable, Hashable, Identifiable, Sendable {
         planX: Double? = nil,
         planY: Double? = nil,
         planHeading: Double? = nil,
-        scanSessionID: UUID? = nil
+        scanSessionID: UUID? = nil,
+        annotationData: Data? = nil
     ) {
         self.id = id
         self.fileName = fileName
@@ -54,6 +58,7 @@ public struct PhotoMeta: Codable, Hashable, Identifiable, Sendable {
         self.planY = planY
         self.planHeading = planHeading
         self.scanSessionID = scanSessionID
+        self.annotationData = annotationData
     }
 }
 
@@ -149,6 +154,15 @@ public struct ProjectArchive: Codable, Sendable {
     public var problemMarkers: [ProblemMarker]?
     public var roomCheckpoints: [RoomCheckpoint]?
     public var worldMapCheckpoints: [WorldMapCheckpoint]?
+    // Build 18: what a complete backup needs. Optional for the same reason.
+    public var coverPhotoID: UUID?
+    public var isArchived: Bool?
+    /// When the project was moved to Recently Deleted, if it was.
+    public var deletedAt: Date?
+    public var updatedAt: Date?
+    /// Names of other files kept in the project's folder (for example
+    /// `estimate.json`), stored under `extra/` in the package.
+    public var extraFiles: [String]?
 
     public init(
         schemaVersion: Int = ProjectArchive.currentSchemaVersion,
@@ -167,7 +181,12 @@ public struct ProjectArchive: Codable, Sendable {
         validationSamples: [ValidationSample]? = nil,
         problemMarkers: [ProblemMarker]? = nil,
         roomCheckpoints: [RoomCheckpoint]? = nil,
-        worldMapCheckpoints: [WorldMapCheckpoint]? = nil
+        worldMapCheckpoints: [WorldMapCheckpoint]? = nil,
+        coverPhotoID: UUID? = nil,
+        isArchived: Bool? = nil,
+        deletedAt: Date? = nil,
+        updatedAt: Date? = nil,
+        extraFiles: [String]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -186,6 +205,11 @@ public struct ProjectArchive: Codable, Sendable {
         self.problemMarkers = problemMarkers
         self.roomCheckpoints = roomCheckpoints
         self.worldMapCheckpoints = worldMapCheckpoints
+        self.coverPhotoID = coverPhotoID
+        self.isArchived = isArchived
+        self.deletedAt = deletedAt
+        self.updatedAt = updatedAt
+        self.extraFiles = extraFiles
     }
 
     // MARK: - Serialization
@@ -230,5 +254,91 @@ public struct ProjectArchive: Codable, Sendable {
         // brought up to date on the way in.
         archive.snapshots = archive.snapshots.map(GeometryMigration.migrate)
         return archive
+    }
+}
+
+// MARK: - New identities for a copied project
+//
+// The app's database keys every plan, photo, note and measurement by its ID
+// across ALL projects. A copy that kept its source's IDs would not sit beside
+// the original: the database would treat the two as the same records and move
+// them to the copy, leaving the original empty. So a copied or imported
+// project gets new record IDs, and everything that mentions an old one is
+// updated to match.
+
+public enum IdentifierRemap {
+
+    /// New IDs for the project and each record the database stores. Rooms,
+    /// walls and scan captures are not records there, so they keep theirs.
+    public static func freshIdentifiers(for archive: ProjectArchive, projectID: UUID) -> [UUID: UUID] {
+        var map: [UUID: UUID] = [archive.meta.id: projectID]
+        let records = archive.snapshots.map(\.id) + archive.photos.map(\.id) + archive.notes.map(\.id)
+            + archive.measurements.map(\.id) + archive.takeoffItems.map(\.id)
+            + (archive.accuracySamples ?? []).map(\.id)
+        for id in records where map[id] == nil { map[id] = UUID() }
+        return map
+    }
+
+    public static func apply(_ map: [UUID: UUID], to archive: ProjectArchive) throws -> ProjectArchive {
+        let data = apply(map, toJSON: try archive.jsonData())
+        return try ProjectArchive.decoder().decode(ProjectArchive.self, from: data)
+    }
+
+    /// Replaces every JSON string that is exactly one of the old IDs. Working
+    /// on the text means a file this code has never heard of, such as an
+    /// estimate, is kept in step too. A longer string that merely contains an
+    /// ID — a photo's file name — is left alone, because files are not renamed.
+    public static func apply(_ map: [UUID: UUID], toJSON data: Data) -> Data {
+        guard !map.isEmpty else { return data }
+        let quote = UInt8(ascii: "\"")
+        var bytes = [UInt8](data)
+        var i = 0
+        while i + 37 < bytes.count {
+            if bytes[i] == quote, bytes[i + 37] == quote, bytes[i + 9] == UInt8(ascii: "-"),
+               let old = UUID(uuidString: String(decoding: bytes[(i + 1)...(i + 36)], as: UTF8.self)),
+               let new = map[old] {
+                bytes.replaceSubrange((i + 1)...(i + 36), with: Array(new.uuidString.utf8))
+                i += 38
+            } else {
+                i += 1
+            }
+        }
+        return Data(bytes)
+    }
+}
+
+/// `backup.json` at the top of a whole-app backup: which projects are inside
+/// and where. Each project's folder is laid out exactly like a single-project
+/// package, so one reader handles both.
+public struct BackupManifest: Codable, Hashable, Sendable {
+    public static let fileName = "backup.json"
+    public static let currentFormatVersion = 1
+
+    public struct Project: Codable, Hashable, Identifiable, Sendable {
+        public var id: UUID
+        public var name: String
+        /// Folder inside the backup, ending in "/".
+        public var folder: String
+
+        public init(id: UUID, name: String, folder: String) {
+            self.id = id
+            self.name = name
+            self.folder = folder
+        }
+    }
+
+    public var formatVersion: Int
+    public var createdAt: Date
+    public var appVersion: String
+    public var projects: [Project]
+    /// App-wide files (price list, logo, company details) under `app/`.
+    public var appFiles: [String]?
+
+    public init(createdAt: Date = Date(), appVersion: String, projects: [Project], appFiles: [String]? = nil) {
+        formatVersion = Self.currentFormatVersion
+        self.createdAt = createdAt
+        self.appVersion = appVersion
+        self.projects = projects
+        self.appFiles = appFiles
     }
 }
