@@ -33,6 +33,8 @@ public enum ConstructionPhase: String, Codable, Sendable {
 public struct FaceOpening: Hashable, Sendable {
     public var opening: WallOpening
     public var wallID: UUID
+    /// From the start of the face to the near edge of the opening (m).
+    public var offset: Double
     /// Width on this face (m); less than the opening's when it runs past a corner.
     public var width: Double
     /// Bottom and top above the floor (m), clipped to the face.
@@ -149,16 +151,13 @@ public struct RoomFaces: Sendable {
                     let middle = (one + two) / 2
                     let bottom = opening.kind == .window ? max(0, opening.sillHeight) : 0
                     cuts.append(FaceOpening(
-                        opening: opening, wallID: wall.id, width: to - from,
+                        opening: opening, wallID: wall.id, offset: from - stretch.from, width: to - from,
                         bottom: min(bottom, height), top: min(bottom + opening.height, height),
                         isCounted: middle >= stretch.from && middle < stretch.to))
                 }
                 let start = a + direction * stretch.from
                 let end = a + direction * stretch.to
-                let doorways = cuts.filter(\.reachesFloor).map { cut -> (Double, Double) in
-                    let c = (wall.point(atOffset: cut.opening.centerOffset) - start).dot(direction)
-                    return (c - cut.width / 2, c + cut.width / 2)
-                }
+                let doorways = cuts.filter(\.reachesFloor).map { ($0.offset, $0.offset + $0.width) }
                 faces.append(RoomFace(
                     start: start, end: end, height: height, wallID: wall.id, wallStatus: wall.changeStatus,
                     openings: cuts,
@@ -179,7 +178,8 @@ public struct RoomFaces: Sendable {
                 let cuts = wall.openings.filter { phase.includes($0.changeStatus) }.map { opening -> FaceOpening in
                     let bottom = opening.kind == .window ? max(0, opening.sillHeight) : 0
                     return FaceOpening(
-                        opening: opening, wallID: wall.id, width: min(opening.width, wall.length),
+                        opening: opening, wallID: wall.id, offset: max(0, opening.startOffset),
+                        width: min(opening.width, wall.length),
                         bottom: min(bottom, height), top: min(bottom + opening.height, height),
                         isCounted: index == 0)
                 }
