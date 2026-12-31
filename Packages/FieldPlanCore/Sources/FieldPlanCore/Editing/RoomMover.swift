@@ -247,7 +247,7 @@ public extension EditorEngine {
                     guard abs(shift) <= reach else { continue }
                     // Two rooms nearly always share the wall between them;
                     // two walls side by side has to be aimed for.
-                    let distance = fit == .sharedWall ? abs(shift) : abs(shift) * 2.5
+                    let distance = fit == .sharedWall ? abs(shift) : abs(shift) * 4
                     let cost = distance + abs(turn) * 1.5 - min(to - from, 3) * 0.02
                     if best == nil || cost < best!.cost {
                         best = (cost, RoomSnap(
