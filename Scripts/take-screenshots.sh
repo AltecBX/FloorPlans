@@ -39,7 +39,7 @@ export PRICED=1
 shoot project-priced project 9
 DATA=$(xcrun simctl get_app_container "$DEVICE" "$ID" data)
 cp "$DATA/Documents/"*.pdf "$OUT/" 2>/dev/null || echo "NO PDF" >> "$OUT/problems.txt"
-for s in estimate shopping proposal check plan 3d report export versions takeoff levels scan accuracy validation prices measurements; do
+for s in estimate shopping proposal check plan 3d report export versions takeoff levels scan accuracy validation prices measurements walls room; do
   shoot "$s" "$s" 9
 done
 shoot project-dark project 9 dark

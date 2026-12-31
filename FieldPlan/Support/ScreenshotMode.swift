@@ -44,6 +44,7 @@ struct ScreenshotRoot: View {
         case "levels": LevelsManagerView(project: project)
         case "accuracy": AccuracyScreen(project: project)
         case "validation": ValidationScreen(project: project)
+        case "walls", "room": RoomChild(project: project, screen: screen)
         case "prices": PriceBookView()
         case "shopping", "proposal": EstimateChild(project: project, screen: screen)
         default: ProjectDetailView(project: project)
@@ -95,6 +96,23 @@ struct ScreenshotRoot: View {
             project = made
         } catch {
             problem = "Sample failed: \(error.localizedDescription)"
+        }
+    }
+}
+
+private struct RoomChild: View {
+    @Environment(\.modelContext) private var context
+    let project: ProjectRecord
+    let screen: String
+
+    var body: some View {
+        if let snapshot = try? ProjectStore.shared.activeSnapshot(for: project, context: context),
+           let level = snapshot.levels.first, let room = level.rooms.first(where: { $0.type == .bathroom }) {
+            if screen == "walls" {
+                WallViewsScreen(room: room, level: level, projectName: project.name)
+            } else {
+                RoomDetailView(project: project, snapshotID: snapshot.id, levelID: level.id, roomID: room.id)
+            }
         }
     }
 }

@@ -123,3 +123,33 @@ final class RoomFacesTests: XCTestCase {
         XCTAssertEqual(total, level.rooms.reduce(0) { $0 + $1.perimeter }, accuracy: 1e-6)
     }
 }
+
+final class WallElevationTests: XCTestCase {
+
+    private let ft = UnitConstants.metersPerFoot
+
+    func testTheDrawingReadsAsSeenFromInside() throws {
+        var level = SampleFixtures.rectangularRoom(widthFeet: 12, depthFeet: 10)
+        // South wall runs west to east. From inside, facing south, west is on
+        // the RIGHT: a door 2' from the west corner is 7' from the left one.
+        level.walls[0].openings = [SampleFixtures.door(atFeet: 3.5, widthFeet: 3)]
+        level.fixtures = [SampleFixtures.fixture(.vanity, centerFeet: (9, 1), sizeFeet: (3, 2))]
+        let walls = WallElevation.compute(room: level.rooms[0], in: level)
+        XCTAssertEqual(walls.map(\.name), ["Wall A", "Wall B", "Wall C", "Wall D"])
+        let south = try XCTUnwrap(walls.first { $0.boxes.contains { $0.kind == .door } })
+        XCTAssertEqual(south.length / ft, 12, accuracy: 1e-6)
+        let door = try XCTUnwrap(south.boxes.first { $0.kind == .door })
+        XCTAssertEqual(door.x / ft, 7, accuracy: 1e-6)
+        XCTAssertEqual(door.y, 0)
+        let vanity = try XCTUnwrap(south.boxes.first { $0.kind == .fixture })
+        XCTAssertEqual(vanity.x / ft, 1.5, accuracy: 1e-6)
+        XCTAssertEqual(south.stations.map { ($0 / ft * 10).rounded() / 10 }, [0, 1.5, 4.5, 7, 10, 12])
+    }
+
+    func testTwoRecordsOfOneStraightWallAreOneDrawing() {
+        let level = SampleFixtures.apartment()
+        let bedroom = level.rooms.first { $0.name == "Bedroom" }!
+        // South side is two wall records, east side is two.
+        XCTAssertEqual(WallElevation.compute(room: bedroom, in: level).count, 4)
+    }
+}
