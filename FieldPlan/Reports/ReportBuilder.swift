@@ -182,6 +182,17 @@ enum ReportBuilder {
         /// Simple column table with header repetition across pages. A cell too
         /// long for its column wraps and the row grows; nothing is cut off.
         func table(headers: [String], widths: [CGFloat], rows: [[String]]) {
+            // One floor needs no column saying so on every line. The widest
+            // column takes the space.
+            if let level = headers.firstIndex(of: "Level"), !rows.isEmpty,
+               rows.allSatisfy({ $0.count == headers.count && $0[level] == rows[0][level] }) {
+                var widths = widths
+                let spare = widths.remove(at: level)
+                if let widest = widths.indices.max(by: { widths[$0] < widths[$1] }) { widths[widest] += spare }
+                table(headers: headers.enumerated().filter { $0.offset != level }.map(\.element), widths: widths,
+                      rows: rows.map { row in row.enumerated().filter { $0.offset != level }.map(\.element) })
+                return
+            }
             let total = widths.reduce(0, +)
             func cellText(_ cell: String, _ font: UIFont) -> NSAttributedString {
                 NSAttributedString(string: cell, attributes: [.font: font, .foregroundColor: UIColor.black])

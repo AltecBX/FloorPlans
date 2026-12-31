@@ -150,6 +150,7 @@ public enum SVGExporter {
         case .doorLeaf: return PenStyle(color: "#1A1A1A", width: 1.4 * k, dash: nil)
         case .doorSwing: return PenStyle(color: "#6B6B6B", width: 0.8 * k, dash: "\(3 * k),\(3 * k)")
         case .openingHead: return PenStyle(color: "#6B6B6B", width: 1.0 * k, dash: "\(6 * k),\(4 * k)")
+        case .fixtureNew: return PenStyle(color: "#0B57D0", width: 1.3 * k, dash: nil)
         case .fixture: return PenStyle(color: "#3C3C3C", width: 1.1 * k, dash: nil)
         case .furniture: return PenStyle(color: "#9A9A9A", width: 0.9 * k, dash: nil)
         case .dimension: return PenStyle(color: "#4A4A4A", width: 0.8 * k, dash: nil)

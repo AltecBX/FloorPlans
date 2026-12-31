@@ -97,7 +97,7 @@ Every measurement-critical calculation lives in `FieldPlanCore`, which has
 
 ```sh
 cd Packages/FieldPlanCore
-swift test        # 446 unit tests: parser, geometry, wall graph, QA, takeoff, exports,
+swift test        # 447 unit tests: parser, geometry, wall graph, QA, takeoff, exports,
                   # estimate, materials, job check, wall views, drawing sheets, scan layouts,
                   # scan quality, coverage, evidence, missing-space detection, accuracy stats,
                   # room checkpoints and recovery, world-map policy, preflight, storage,

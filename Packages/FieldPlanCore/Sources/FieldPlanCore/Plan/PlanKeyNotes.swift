@@ -92,7 +92,10 @@ public enum PlanKeyNotes {
             if mode == .demolition, fixture.changeStatus == .demolish {
                 lines.append(("Remove \(fixture.displayName.lowercased())", fixture.center))
             } else if mode == .proposed, fixture.changeStatus == .new {
-                lines.append(("New \(fixture.displayName.lowercased())", fixture.center))
+                // Somebody may well have named it "New vanity" already.
+                var name = fixture.displayName.lowercased()
+                if name.hasPrefix("new ") { name.removeFirst(4) }
+                lines.append(("New \(name)", fixture.center))
             }
         }
 

@@ -417,3 +417,20 @@ final class ViewpointTests: XCTestCase {
         XCTAssertTrue(l.contains((spot.eye + spot.target) * 0.5))
     }
 }
+
+final class NewWorkOnThePlanTests: XCTestCase {
+    func testNewFixturesAreDrawnAsNewWorkAndNamedOnce() {
+        var level = SampleFixtures.rectangularRoom(widthFeet: 10, depthFeet: 10)
+        level.fixtures = [FixtureItem(category: .vanity, label: "New Vanity", center: Vec2(1, 1), size: Vec2(0.6, 0.5), changeStatus: .new)]
+        func pens(_ mode: PlanRenderMode) -> Set<PlanPen> {
+            var options = PlanGenerator.Options()
+            options.mode = mode
+            let drawn = PlanGenerator.scene(for: level, options: options).layer(.newConstruction)?.primitives ?? []
+            return Set(drawn.compactMap { if case .polygon(_, _, let pen) = $0 { return pen } else { return nil } })
+        }
+        XCTAssertEqual(pens(.proposed), [.fixtureNew])
+        XCTAssertTrue(pens(.existing).isEmpty)
+        let notes = PlanKeyNotes.notes(for: level, mode: .proposed)
+        XCTAssertEqual(notes.map(\.text), ["New vanity"])
+    }
+}

@@ -104,6 +104,7 @@ struct PlanPenStyle {
         case .doorSwing: return .init(color: mid, width: 0.8, dash: [3, 3])
         case .openingHead: return .init(color: mid, width: 1.0, dash: [5, 4])
         case .fixture: return .init(color: dark ? UIColor(white: 0.8, alpha: 1) : UIColor(white: 0.25, alpha: 1), width: 1.1, dash: nil)
+        case .fixtureNew: return .init(color: .systemBlue, width: 1.3, dash: nil)
         case .furniture: return .init(color: mid.withAlphaComponent(0.7), width: 0.9, dash: nil)
         case .dimension: return .init(color: mid, width: 0.8, dash: nil)
         case .text: return .init(color: ink.withAlphaComponent(0.85), width: 0.8, dash: nil)
@@ -342,6 +343,8 @@ enum PlanImageRenderer {
             let dots = min(300 / 72, 5100 / max(page.width, page.height))
             size = CGSize(width: (page.width * dots).rounded(), height: (page.height * dots).rounded())
         }
+        // Whole pixels, or the last row and column come out as a grey line.
+        size = CGSize(width: size.width.rounded(), height: size.height.rounded())
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = !transparent

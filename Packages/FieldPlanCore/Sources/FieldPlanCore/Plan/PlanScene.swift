@@ -19,6 +19,7 @@ public enum PlanPen: String, Codable, CaseIterable, Sendable {
     case doorSwing        // swing arc — thin
     case openingHead      // cased opening dashed head line
     case fixture          // plumbing fixtures, cabinets, appliances
+    case fixtureNew       // fixtures and cabinets to be installed
     case furniture        // furniture — light
     case dimension        // dimension + extension lines — thin
     case text             // dimension text

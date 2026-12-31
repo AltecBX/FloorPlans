@@ -288,7 +288,8 @@ public enum PlanGenerator {
                     : (isFurniture ? .furniture : .fixtures))
             let pen: PlanPen = fixture.changeStatus == .demolish && (mode == .demolition || mode == .overlay)
                 ? .wallDemolished
-                : (isFurniture ? .furniture : .fixture)
+                : (fixture.changeStatus == .new && mode != .existing
+                    ? .fixtureNew : (isFurniture ? .furniture : .fixture))
             emitFixture(fixture, pen: pen) { add($0, to: layer) }
         }
 
