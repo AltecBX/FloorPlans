@@ -53,8 +53,15 @@ public enum DXFExporter {
         }
 
         let k = inchesPerMeter
-        func X(_ p: Vec2) -> Double { (p.x - scene.bounds.minX) * k }
-        func Y(_ p: Vec2) -> Double { (p.y - scene.bounds.minY) * k }
+        // The plan's own origin, not the corner of the sheet: floors drawn
+        // over one another in the app then land over one another in CAD, and
+        // turning dimensions on does not move the building.
+        func X(_ p: Vec2) -> Double { p.x * k }
+        func Y(_ p: Vec2) -> Double { p.y * k }
+
+        // R12 has no field for drawing units, so the file says it in words,
+        // and the app says it in the file name.
+        tag(999, "Jerry FieldPlans - 1 drawing unit = 1 inch, full size")
 
         // ---------- HEADER ----------
         tag(0, "SECTION")
@@ -62,11 +69,15 @@ public enum DXFExporter {
         tag(9, "$ACADVER")
         tag(1, "AC1009")
         tag(9, "$EXTMIN")
-        num(10, 0)
-        num(20, 0)
+        num(10, scene.bounds.minX * k)
+        num(20, scene.bounds.minY * k)
         tag(9, "$EXTMAX")
-        num(10, scene.bounds.width * k)
-        num(20, scene.bounds.height * k)
+        num(10, scene.bounds.maxX * k)
+        num(20, scene.bounds.maxY * k)
+        tag(9, "$LUNITS")       // architectural: feet and fractional inches
+        tag(70, "4")
+        tag(9, "$LUPREC")
+        tag(70, "4")
         tag(0, "ENDSEC")
 
         // ---------- TABLES ----------

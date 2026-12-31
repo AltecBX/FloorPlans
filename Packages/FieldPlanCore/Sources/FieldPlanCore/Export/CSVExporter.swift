@@ -3,8 +3,22 @@ import Foundation
 /// CSV schedules for measurements, rooms and takeoff (spec §37).
 public enum CSVExporter {
 
+    /// The file as a spreadsheet should receive it. The three-byte mark at the
+    /// front is what makes Excel read "José" and "m²" instead of "JosÃ©" and
+    /// "mÂ²"; without it Excel assumes the machine's own code page.
+    public static func fileData(_ csv: String) -> Data {
+        Data([0xEF, 0xBB, 0xBF]) + Data(csv.utf8)
+    }
+
     public static func escape(_ field: String) -> String {
-        if field.contains(",") || field.contains("\"") || field.contains("\n") {
+        var field = field
+        // A note that starts "- verify width" or "+2 outlets" is a formula to
+        // a spreadsheet, and shows up as #NAME?. An apostrophe makes it text.
+        // Real numbers, minus sign and all, are left alone.
+        if let first = field.unicodeScalars.first, "=+-@\t\r".unicodeScalars.contains(first), Double(field) == nil {
+            field = "'" + field
+        }
+        if field.contains(",") || field.contains("\"") || field.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" }) {
             return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
         return field
@@ -12,6 +26,30 @@ public enum CSVExporter {
 
     public static func row(_ fields: [String]) -> String {
         fields.map(escape).joined(separator: ",") + "\n"
+    }
+
+    // MARK: - Quantities a spreadsheet can add up
+
+    /// "192.0 sq ft" is text to a spreadsheet; 192.0 under a heading that says
+    /// sq ft is a number. The figure is the one the app shows.
+    static func number(_ formatted: String) -> String {
+        String(formatted.prefix { $0 != " " })
+    }
+
+    static func unit(_ formatted: String) -> String {
+        String(formatted.drop { $0 != " " }.dropFirst())
+    }
+
+    private struct Units {
+        var area: String
+        var length: String
+        var volume: String
+
+        init(_ formatter: UnitFormatter) {
+            area = CSVExporter.unit(formatter.area(1))
+            length = CSVExporter.unit(formatter.linearFeet(1))
+            volume = CSVExporter.unit(formatter.volume(1))
+        }
     }
 
     // MARK: - Measurement schedule
@@ -51,10 +89,11 @@ public enum CSVExporter {
         levels: [LevelGeometry],
         formatter: UnitFormatter = UnitFormatter()
     ) -> String {
+        let units = Units(formatter)
         var out = row([
-            "Level", "Room", "Type", "Floor Area", "Ceiling Area", "Perimeter",
-            "Ceiling Height", "Gross Wall Area", "Net Wall Area", "Window Area",
-            "Door/Opening Area", "Base Molding", "Crown Molding", "Doors", "Windows",
+            "Level", "Room", "Type", "Floor Area (\(units.area))", "Ceiling Area (\(units.area))", "Perimeter (\(units.length))",
+            "Ceiling Height", "Gross Wall Area (\(units.area))", "Net Wall Area (\(units.area))", "Window Area (\(units.area))",
+            "Door/Opening Area (\(units.area))", "Base Molding (\(units.length))", "Crown Molding (\(units.length))", "Doors", "Windows",
         ])
         for level in levels {
             for room in level.rooms {
@@ -63,16 +102,16 @@ public enum CSVExporter {
                     level.name,
                     room.name,
                     room.type.displayName,
-                    formatter.area(c.floorArea),
-                    formatter.area(c.ceilingArea),
-                    formatter.linearFeet(c.perimeter),
+                    number(formatter.area(c.floorArea)),
+                    number(formatter.area(c.ceilingArea)),
+                    number(formatter.linearFeet(c.perimeter)),
                     c.ceilingHeight.map { formatter.length($0) } ?? "",
-                    formatter.area(c.grossWallArea),
-                    formatter.area(c.netWallArea),
-                    formatter.area(c.windowArea),
-                    formatter.area(c.doorAndOpeningArea),
-                    formatter.linearFeet(c.baseMoldingLength),
-                    formatter.linearFeet(c.crownMoldingLength),
+                    number(formatter.area(c.grossWallArea)),
+                    number(formatter.area(c.netWallArea)),
+                    number(formatter.area(c.windowArea)),
+                    number(formatter.area(c.doorAndOpeningArea)),
+                    number(formatter.linearFeet(c.baseMoldingLength)),
+                    number(formatter.linearFeet(c.crownMoldingLength)),
                     String(c.doorCount),
                     String(c.windowCount),
                 ])
@@ -119,10 +158,11 @@ public enum CSVExporter {
         levels: [LevelGeometry],
         formatter: UnitFormatter = UnitFormatter()
     ) -> String {
+        let units = Units(formatter)
         var out = row([
-            "Level", "Room", "Type", "Floor Area", "Ceiling Area", "Ceiling Height",
-            "Paintable Wall Area", "Wall Tile Area (to 7')", "Wainscot Area (to 4')", "Volume",
-            "Perimeter", "Baseboard", "Crown", "Doors", "Windows", "Openings",
+            "Level", "Room", "Type", "Floor Area (\(units.area))", "Ceiling Area (\(units.area))", "Ceiling Height",
+            "Paintable Wall Area (\(units.area))", "Wall Tile Area to 7' (\(units.area))", "Wainscot Area to 4' (\(units.area))", "Volume (\(units.volume))",
+            "Perimeter (\(units.length))", "Baseboard (\(units.length))", "Crown (\(units.length))", "Doors", "Windows", "Openings",
             "Fixtures", "Fixtures Removed", "Wet Room",
         ])
         let summary = ContractorSummary.compute(levels: levels)
@@ -135,16 +175,16 @@ public enum CSVExporter {
                 q.levelName,
                 q.roomName,
                 q.roomType.displayName,
-                formatter.area(q.floorArea),
-                formatter.area(q.ceilingArea),
+                number(formatter.area(q.floorArea)),
+                number(formatter.area(q.ceilingArea)),
                 q.ceilingHeight.map { formatter.length($0) } ?? "",
-                formatter.area(q.paintableWallArea),
-                formatter.area(q.wallTileArea),
-                formatter.area(q.wainscotArea),
-                formatter.volume(q.volume),
-                formatter.linearFeet(q.perimeter),
-                formatter.linearFeet(q.baseboardLength),
-                formatter.linearFeet(q.crownLength),
+                number(formatter.area(q.paintableWallArea)),
+                number(formatter.area(q.wallTileArea)),
+                number(formatter.area(q.wainscotArea)),
+                number(formatter.volume(q.volume)),
+                number(formatter.linearFeet(q.perimeter)),
+                number(formatter.linearFeet(q.baseboardLength)),
+                number(formatter.linearFeet(q.crownLength)),
                 String(q.doorCount),
                 String(q.windowCount),
                 String(q.openingCount),
@@ -155,16 +195,16 @@ public enum CSVExporter {
         }
         out += row([
             "TOTAL", "", "",
-            formatter.area(summary.floorArea),
-            formatter.area(summary.ceilingArea),
+            number(formatter.area(summary.floorArea)),
+            number(formatter.area(summary.ceilingArea)),
             "",
-            formatter.area(summary.paintableWallArea),
-            formatter.area(summary.wetWallTileArea),
-            formatter.area(summary.wainscotArea),
-            formatter.volume(summary.volume),
+            number(formatter.area(summary.paintableWallArea)),
+            number(formatter.area(summary.wetWallTileArea)),
+            number(formatter.area(summary.wainscotArea)),
+            number(formatter.volume(summary.volume)),
             "",
-            formatter.linearFeet(summary.baseboardLength),
-            formatter.linearFeet(summary.crownLength),
+            number(formatter.linearFeet(summary.baseboardLength)),
+            number(formatter.linearFeet(summary.crownLength)),
             String(summary.doorCount),
             String(summary.windowCount),
             "",
@@ -189,7 +229,7 @@ public enum CSVExporter {
                 line.roomNames.joined(separator: "; "),
                 String(format: "%.1f", line.baseQuantity),
                 line.unit.displayName,
-                String(format: "%.0f%%", line.wastePercent),
+                String(format: "%.0f", line.wastePercent),
                 String(format: "%.1f", line.totalQuantity),
                 line.isManualOverride ? "YES" : "",
                 line.notes,

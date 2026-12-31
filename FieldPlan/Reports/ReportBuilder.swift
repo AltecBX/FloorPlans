@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 import SwiftData
 import FieldPlanCore
 
@@ -8,7 +9,8 @@ struct ReportOptions {
     var includeProjectInfo = true
     var includeExistingPlan = true
     var includeProposedPlan = true
-    var includeDemolitionPlan = false
+    /// Printed only when something on the plan is marked to come out or go in.
+    var includeDemolitionPlan = true
     var includeRoomSchedule = true
     /// Door and window schedule: mark, size, hand, rooms served.
     var includeOpeningSchedule = true
@@ -20,14 +22,16 @@ struct ReportOptions {
     var includeNotes = true
     var includeVerification = true
     var includeDisclaimer = true
-    var planDimensions = false
+    /// Dimension strings, exact room sizes, and door and window marks.
+    var planDimensions = true
     var planFurniture = false
-    /// 3D dollhouse view on the same page as each 2D plan.
+    /// A 3D dollhouse page after the plan of each floor.
     var include3D = true
 }
 
 /// Generates the professional PDF with UIGraphicsPDFRenderer. Layout is
-/// US Letter; all tables paginate. Branding comes from SettingsStore —
+/// US Letter; all tables paginate. Each plan is a full drawing sheet at an
+/// architectural scale, turned to landscape when that draws it larger. Branding comes from SettingsStore —
 /// nothing is hardcoded to a specific company (spec §35).
 @MainActor
 enum ReportBuilder {
@@ -57,26 +61,75 @@ enum ReportBuilder {
         var cursor: CGFloat = ReportBuilder.margin
         var pageNumber = 0
         let footerText: String
+        /// Which job this page belongs to, for pages that get separated.
+        let headerLeft: String
+        let headerRight: String
 
-        init(context: UIGraphicsPDFRendererContext, footerText: String) {
+        init(context: UIGraphicsPDFRendererContext, footerText: String, headerLeft: String, headerRight: String) {
             self.context = context
             self.footerText = footerText
+            self.headerLeft = headerLeft
+            self.headerRight = headerRight
         }
 
         var contentWidth: CGFloat { ReportBuilder.pageSize.width - 2 * ReportBuilder.margin }
         var bottomLimit: CGFloat { ReportBuilder.pageSize.height - ReportBuilder.margin - 20 }
 
-        func newPage() {
+        func newPage(header: Bool = true) {
             context.beginPage()
             pageNumber += 1
             cursor = ReportBuilder.margin
             drawFooter()
+            if header { drawHeader() }
         }
 
         func ensureSpace(_ height: CGFloat) {
-            if cursor + height > bottomLimit {
+            // A report with only its last sections switched on starts here.
+            if pageNumber == 0 || cursor + height > bottomLimit {
                 newPage()
             }
+        }
+
+        /// A drawing sheet on a page of its own size. The next text starts a
+        /// fresh page.
+        func sheet(_ scene: PlanScene, picture: (image: UIImage, area: CGRect)? = nil) {
+            let size = PlanImageRenderer.pageSize(of: scene) ?? ReportBuilder.pageSize
+            let bounds = CGRect(origin: .zero, size: size)
+            context.beginPage(withBounds: bounds, pageInfo: [:])
+            pageNumber += 1
+            PlanImageRenderer.draw(scene, in: context.cgContext, rect: bounds)
+            if let picture {
+                let image = picture.image, area = picture.area
+                let scale = min(area.width / image.size.width, area.height / image.size.height)
+                let fitted = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                image.draw(in: CGRect(
+                    x: area.midX - fitted.width / 2, y: area.midY - fitted.height / 2,
+                    width: fitted.width, height: fitted.height))
+            }
+            let number = NSAttributedString(string: "Page \(pageNumber)", attributes: [
+                .font: UIFont.systemFont(ofSize: 7), .foregroundColor: UIColor.gray,
+            ])
+            let textSize = number.size()
+            number.draw(at: CGPoint(x: (size.width - textSize.width) / 2, y: size.height - 17))
+            cursor = bottomLimit + 1
+        }
+
+        private func drawHeader() {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: Fonts.small, .foregroundColor: UIColor.gray,
+            ]
+            let right = NSAttributedString(string: headerRight, attributes: attributes)
+            let rightWidth = min(ceil(right.size().width), contentWidth / 2)
+            let y: CGFloat = 24
+            right.draw(in: CGRect(x: ReportBuilder.margin + contentWidth - rightWidth, y: y, width: rightWidth, height: 12))
+            NSAttributedString(string: headerLeft, attributes: attributes)
+                .draw(in: CGRect(x: ReportBuilder.margin, y: y, width: contentWidth - rightWidth - 12, height: 12))
+            let cg = context.cgContext
+            cg.setStrokeColor(UIColor(white: 0.75, alpha: 1).cgColor)
+            cg.setLineWidth(0.5)
+            cg.move(to: CGPoint(x: ReportBuilder.margin, y: y + 13))
+            cg.addLine(to: CGPoint(x: ReportBuilder.margin + contentWidth, y: y + 13))
+            cg.strokePath()
         }
 
         private func drawFooter() {
@@ -109,6 +162,15 @@ enum ReportBuilder {
                 with: CGSize(width: w, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading],
                 context: nil)
+            // A note longer than a page is split between words, so none of it
+            // falls off the bottom.
+            if bounds.height > bottomLimit - ReportBuilder.margin, string.count > 1 {
+                let middle = string.index(string.startIndex, offsetBy: string.count / 2)
+                let cut = string[..<middle].lastIndex(where: { $0.isWhitespace }).map { string.index(after: $0) } ?? middle
+                let first = text(String(string[..<cut]), font: font, color: color, x: x, width: w, spacing: 0)
+                let second = text(String(string[cut...]), font: font, color: color, x: x, width: w, spacing: spacing)
+                return first + second
+            }
             ensureSpace(bounds.height + spacing)
             attributed.draw(in: CGRect(x: x, y: cursor, width: w, height: ceil(bounds.height)))
             cursor += ceil(bounds.height) + spacing
@@ -128,47 +190,156 @@ enum ReportBuilder {
             cursor += 8
         }
 
-        /// Simple column table with header repetition across pages.
+        /// Simple column table with header repetition across pages. A cell too
+        /// long for its column wraps and the row grows; nothing is cut off.
         func table(headers: [String], widths: [CGFloat], rows: [[String]]) {
-            let rowHeight: CGFloat = 15
-            func drawRow(_ cells: [String], font: UIFont, y: CGFloat) {
+            let total = widths.reduce(0, +)
+            func cellText(_ cell: String, _ font: UIFont) -> NSAttributedString {
+                NSAttributedString(string: cell, attributes: [.font: font, .foregroundColor: UIColor.black])
+            }
+            func height(_ cells: [String], font: UIFont) -> CGFloat {
+                var tallest: CGFloat = 11
+                for (i, cell) in cells.enumerated() where !cell.isEmpty {
+                    let width = i < widths.count ? widths[i] : 60
+                    let bounds = cellText(cell, font).boundingRect(
+                        with: CGSize(width: width - 4, height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+                    tallest = max(tallest, ceil(bounds.height))
+                }
+                return tallest + 4
+            }
+            func drawRow(_ cells: [String], font: UIFont, y: CGFloat, height: CGFloat) {
                 var x = ReportBuilder.margin
                 for (i, cell) in cells.enumerated() {
                     let width = i < widths.count ? widths[i] : 60
-                    let attributed = NSAttributedString(
-                        string: cell,
-                        attributes: [.font: font, .foregroundColor: UIColor.black])
-                    attributed.draw(in: CGRect(x: x + 2, y: y + 2, width: width - 4, height: rowHeight - 2))
+                    cellText(cell, font).draw(
+                        with: CGRect(x: x + 2, y: y + 2, width: width - 4, height: height - 2),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
                     x += width
                 }
             }
+            let headerHeight = height(headers, font: Fonts.tableHeader)
             func drawHeader() {
-                ensureSpace(rowHeight * 2)
+                ensureSpace(headerHeight + 15)
                 let cg = context.cgContext
                 cg.setFillColor(UIColor(white: 0.93, alpha: 1).cgColor)
-                cg.fill(CGRect(x: ReportBuilder.margin, y: cursor,
-                               width: widths.reduce(0, +), height: rowHeight))
-                drawRow(headers, font: Fonts.tableHeader, y: cursor)
-                cursor += rowHeight
+                cg.fill(CGRect(x: ReportBuilder.margin, y: cursor, width: total, height: headerHeight))
+                drawRow(headers, font: Fonts.tableHeader, y: cursor, height: headerHeight)
+                cursor += headerHeight
             }
 
             drawHeader()
             for row in rows {
+                let rowHeight = height(row, font: Fonts.table)
                 if cursor + rowHeight > bottomLimit {
                     newPage()
                     drawHeader()
                 }
-                drawRow(row, font: Fonts.table, y: cursor)
+                drawRow(row, font: Fonts.table, y: cursor, height: rowHeight)
                 let cg = context.cgContext
                 cg.setStrokeColor(UIColor(white: 0.85, alpha: 1).cgColor)
                 cg.setLineWidth(0.4)
                 cg.move(to: CGPoint(x: ReportBuilder.margin, y: cursor + rowHeight))
-                cg.addLine(to: CGPoint(x: ReportBuilder.margin + widths.reduce(0, +), y: cursor + rowHeight))
+                cg.addLine(to: CGPoint(x: ReportBuilder.margin + total, y: cursor + rowHeight))
                 cg.strokePath()
                 cursor += rowHeight
             }
             cursor += 8
         }
+    }
+
+    // MARK: - Pages prepared before drawing
+
+    /// A full-page sheet, with a picture laid into it for a 3D view.
+    private struct SheetPage {
+        var scene: PlanScene
+        var picture: (image: UIImage, area: CGRect)?
+    }
+
+    /// Composes the plan and 3D pages. Done before the PDF is opened: Metal
+    /// work does not belong in a drawing callback.
+    private static func sheetPages(
+        project: ProjectRecord, snapshot: PlanSnapshot, options: ReportOptions, photoNumbers: [UUID: Int]
+    ) -> [SheetPage] {
+        let levels = PlanSheetSupport.ordered(snapshot.levels)
+        var modes: [PlanRenderMode] = []
+        if options.includeExistingPlan { modes.append(.existing) }
+        // Any mark counts: a job that only swaps a door is still a renovation.
+        let hasWork = levels.contains { $0.hasRenovationWork }
+        if options.includeDemolitionPlan && hasWork { modes.append(.demolition) }
+        if options.includeProposedPlan && hasWork { modes.append(.proposed) }
+
+        var pages: [SheetPage] = []
+        var viewCount = 0
+        for mode in modes {
+            for level in levels where !(level.walls.isEmpty && level.rooms.isEmpty) {
+                // A floor nothing happens on is already on its existing sheet.
+                if mode != .existing && !level.hasRenovationWork { continue }
+                var plan = PlanGenerator.Options()
+                plan.mode = mode
+                plan.showFurniture = options.planFurniture
+                plan.formatter = SettingsStore.shared.formatter
+                if options.includePhotos {
+                    // Photos taken during the scan are marked where they were
+                    // taken, with the number they carry on the photo pages.
+                    plan.photoMarkers = project.photos.compactMap { record in
+                        guard record.levelID == level.id, let position = record.planPosition,
+                              let number = photoNumbers[record.id] else { return nil }
+                        return PlanPhotoMarker(id: record.id, position: position,
+                                               heading: record.planHeading, label: "\(number)")
+                    }
+                }
+                pages.append(SheetPage(scene: PlanSheetSupport.scene(
+                    project: project, level: level, levels: snapshot.levels,
+                    options: plan, tradeDetail: options.planDimensions)))
+
+                // The demolition sheet is 2D only.
+                guard options.include3D, mode != .demolition,
+                      let image = ThreeDSnapshot.render(levels: [level], mode: mode, showFurniture: true) else { continue }
+                let block = PlanSheetSupport.titleBlock(
+                    project: project, level: level, title: "\(PlanSheet.title(for: mode)), 3D View",
+                    sheetNumber: PlanSheet.viewNumber(viewCount), floorArea: nil)
+                viewCount += 1
+                let frame = PlanSheet.frame(titleBlock: block, landscape: true)
+                let page = PlanImageRenderer.pageSize(of: frame.scene) ?? CGSize(width: 792, height: 612)
+                // The frame counts up from the bottom of the page, UIKit down.
+                let area = CGRect(
+                    x: CGFloat(frame.content.minX), y: page.height - CGFloat(frame.content.maxY),
+                    width: CGFloat(frame.content.width), height: CGFloat(frame.content.height))
+                pages.append(SheetPage(scene: frame.scene, picture: (image, area)))
+            }
+        }
+        return pages
+    }
+
+    /// A photo at the size it prints. The camera's twelve megapixels are 48 MB
+    /// each once decoded, and a full gallery of them ended the app before it
+    /// finished the report. Re-encoded so the PDF carries a JPEG, not pixels.
+    private static func printImage(
+        _ record: PhotoRecord, projectID: UUID, maxPixels: Int, annotated: Bool
+    ) -> UIImage? {
+        let store = ProjectStore.shared
+        let url = store.photoURL(record, projectID: projectID)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ]
+        var image: UIImage?
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+            image = UIImage(cgImage: small)
+        } else {
+            image = store.loadImage(record, projectID: projectID)
+        }
+        guard var result = image else { return nil }
+        if annotated {
+            result = AnnotationDrawing.flatten(
+                image: result, document: PhotoAnnotationDocument.decode(record.annotationData))
+        }
+        guard let data = result.jpegData(compressionQuality: 0.82), let compact = UIImage(data: data) else { return result }
+        return compact
     }
 
     // MARK: - Generation
@@ -181,7 +352,6 @@ enum ReportBuilder {
     ) throws -> URL {
         let settings = SettingsStore.shared
         let formatter = settings.formatter
-        let store = ProjectStore.shared
 
         let pdfMeta = [
             kCGPDFContextTitle as String: "\(project.name) — Field Measurement Report",
@@ -196,41 +366,26 @@ enum ReportBuilder {
             ? [settings.companyName, settings.companyPhone].filter { !$0.isEmpty }.joined(separator: "  ·  ")
             : settings.reportFooter
 
-        // Which plan sheets this report contains, decided before drawing so the
-        // 3D views can be rendered up front.
-        let hasChanges = snapshot.levels.contains { level in
-            level.walls.contains { $0.changeStatus != .existing }
-                || level.fixtures.contains { $0.changeStatus != .existing }
+        // One number per positioned photo through the whole report, so the
+        // marker on the second floor's plan and the photo page agree.
+        var photoNumbers: [UUID: Int] = [:]
+        for record in project.photos.sorted(by: { $0.createdAt < $1.createdAt }) where record.planPosition != nil {
+            photoNumbers[record.id] = photoNumbers.count + 1
         }
-        var planSheets: [(mode: PlanRenderMode, title: String)] = []
-        if options.includeExistingPlan { planSheets.append((.existing, "Existing Conditions")) }
-        if options.includeProposedPlan && hasChanges { planSheets.append((.proposed, "Proposed Plan")) }
-        if options.includeDemolitionPlan && hasChanges { planSheets.append((.demolition, "Demolition Plan")) }
+        let sheets = sheetPages(project: project, snapshot: snapshot, options: options, photoNumbers: photoNumbers)
 
-        // Dollhouse snapshots are rendered here rather than inside the drawing
-        // callback: Metal work does not belong in a PDF context, and the
-        // renderer is main-actor isolated while the callback's local functions
-        // are not. The demolition sheet is 2D only.
-        var dollhouses: [PlanRenderMode: [UUID: UIImage]] = [:]
-        if options.include3D {
-            for sheet in planSheets where sheet.mode != .demolition {
-                var byLevel: [UUID: UIImage] = [:]
-                for level in snapshot.levels where !(level.walls.isEmpty && level.rooms.isEmpty) {
-                    if let image = ThreeDSnapshot.render(
-                        levels: [level], mode: sheet.mode, showFurniture: true) {
-                        byLevel[level.id] = image
-                    }
-                }
-                dollhouses[sheet.mode] = byLevel
-            }
-        }
+        let address = [project.address, project.unit].filter { !$0.isEmpty }.joined(separator: ", ")
+        let license = PlanSheetSupport.titleBlock(
+            project: project, level: nil, title: "", sheetNumber: "", floorArea: nil).license ?? ""
+        let headerLeft = [project.name, address].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        let headerRight = [settings.companyName, license].filter { !$0.isEmpty }.joined(separator: "  ·  ")
 
         try renderer.writePDF(to: outputURL) { context in
-            let composer = Composer(context: context, footerText: footer)
+            let composer = Composer(context: context, footerText: footer, headerLeft: headerLeft, headerRight: headerRight)
 
             // ---- Cover ----
             if options.includeCover {
-                composer.newPage()
+                composer.newPage(header: false)
                 composer.cursor = 120
                 if let logo = settings.companyLogo {
                     let maxLogo = CGSize(width: 180, height: 90)
@@ -252,6 +407,9 @@ enum ReportBuilder {
                 if !addressLine.isEmpty {
                     centered(addressLine, font: Fonts.body, composer: composer)
                 }
+                if !project.clientName.isEmpty {
+                    centered("Prepared for \(project.clientName)", font: Fonts.body, composer: composer)
+                }
                 if let date = project.inspectionDate {
                     centered("Inspected \(date.formatted(date: .long, time: .omitted))",
                              font: Fonts.body, composer: composer)
@@ -259,7 +417,7 @@ enum ReportBuilder {
 
                 if let coverID = project.coverPhotoID,
                    let record = project.photos.first(where: { $0.id == coverID }),
-                   let image = store.loadImage(record, projectID: project.id) {
+                   let image = printImage(record, projectID: project.id, maxPixels: 1800, annotated: false) {
                     composer.cursor += 24
                     let maxSize = CGSize(width: composer.contentWidth, height: 280)
                     let scale = min(maxSize.width / image.size.width, maxSize.height / image.size.height, 1)
@@ -315,70 +473,9 @@ enum ReportBuilder {
                     ])
             }
 
-            // ---- Plans (2D + 3D dollhouse on one page per level) ----
-            func planPages(mode: PlanRenderMode, title: String) {
-                var generatorOptions = PlanGenerator.Options()
-                generatorOptions.mode = mode
-                generatorOptions.showDimensions = options.planDimensions
-                generatorOptions.showFurniture = options.planFurniture
-                generatorOptions.formatter = formatter
-                for level in snapshot.levels.sorted(by: { $0.storyIndex < $1.storyIndex }) {
-                    guard !(level.walls.isEmpty && level.rooms.isEmpty) else { continue }
-                    composer.newPage()
-                    composer.heading("\(title) — \(level.name)")
-
-                    // Photos taken during the scan are marked where they were
-                    // taken, numbered to match the photo pages.
-                    generatorOptions.photoMarkers = project.photos
-                        .filter { $0.levelID == level.id && $0.planPosition != nil }
-                        .sorted { $0.createdAt < $1.createdAt }
-                        .enumerated()
-                        .compactMap { index, record in
-                            record.planPosition.map {
-                                PlanPhotoMarker(id: record.id, position: $0, heading: record.planHeading,
-                                                label: "\(index + 1)")
-                            }
-                        }
-
-                    let totalArea = level.rooms.reduce(0.0) { $0 + $1.floorArea }
-                    if totalArea > 0 {
-                        composer.text("Total: \(formatter.area(totalArea))",
-                                      font: UIFont.systemFont(ofSize: 11, weight: .semibold))
-                    }
-
-                    let threeD = dollhouses[mode]?[level.id]
-
-                    let available = composer.bottomLimit - composer.cursor - 16
-                    let planHeight = threeD != nil ? available * 0.55 : available
-                    let planRect = CGRect(
-                        x: margin, y: composer.cursor,
-                        width: composer.contentWidth,
-                        height: planHeight)
-                    let scene = PlanGenerator.scene(for: level, options: generatorOptions)
-                    PlanImageRenderer.draw(scene, in: context.cgContext, rect: planRect)
-                    composer.cursor = planRect.maxY + 4
-
-                    if let threeD {
-                        let maxHeight = composer.bottomLimit - composer.cursor - 14
-                        let scale = min(composer.contentWidth / threeD.size.width,
-                                        maxHeight / threeD.size.height)
-                        if scale > 0 {
-                            let size = CGSize(width: threeD.size.width * scale,
-                                              height: threeD.size.height * scale)
-                            threeD.draw(in: CGRect(
-                                x: margin + (composer.contentWidth - size.width) / 2,
-                                y: composer.cursor,
-                                width: size.width, height: size.height))
-                            composer.cursor += size.height + 4
-                        }
-                    }
-                    composer.text(
-                        "Fit-to-page plan — printed dimensions govern over graphic scale.",
-                        font: Fonts.small, color: .gray)
-                }
-            }
-            for sheet in planSheets {
-                planPages(mode: sheet.mode, title: sheet.title)
+            // ---- Drawing sheets: each plan, then its 3D view ----
+            for page in sheets {
+                composer.sheet(page.scene, picture: page.picture)
             }
 
             // ---- Room schedule ----
@@ -535,11 +632,9 @@ enum ReportBuilder {
                 let cellWidth = (composer.contentWidth - 12) / 2
                 let cellHeight: CGFloat = 220
                 var column = 0
-                for record in photos {
-                    guard let base = store.loadImage(record, projectID: project.id) else { continue }
-                    let image = AnnotationDrawing.flatten(
-                        image: base,
-                        document: PhotoAnnotationDocument.decode(record.annotationData))
+                // Each photo is released before the next is opened.
+                for record in photos { autoreleasepool { () -> Void in
+                    guard let image = printImage(record, projectID: project.id, maxPixels: 1200, annotated: true) else { return }
                     if composer.cursor + cellHeight > composer.bottomLimit {
                         composer.newPage()
                         composer.heading("Photos (continued)")
@@ -549,8 +644,7 @@ enum ReportBuilder {
                     let scale = min(cellWidth / image.size.width, (cellHeight - 26) / image.size.height)
                     let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
                     image.draw(in: CGRect(x: x, y: composer.cursor, width: size.width, height: size.height))
-                    let positioned = photos.filter { $0.planPosition != nil }
-                    let markerNumber = positioned.firstIndex { $0.id == record.id }.map { "#\($0 + 1)  " } ?? ""
+                    let markerNumber = photoNumbers[record.id].map { "#\($0)  " } ?? ""
                     let caption = NSAttributedString(
                         string: markerNumber + (record.caption.isEmpty
                             ? record.createdAt.formatted(date: .abbreviated, time: .shortened)
@@ -565,7 +659,7 @@ enum ReportBuilder {
                     } else {
                         column = 1
                     }
-                }
+                } }
                 if column == 1 { composer.cursor += cellHeight }
             }
 

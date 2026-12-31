@@ -14,6 +14,9 @@ struct PlanCanvasView: View {
     var onDragStart: ((Vec2, Double) -> Bool)? = nil
     var onDragChanged: ((Vec2) -> Void)? = nil
     var onDragEnded: ((Vec2) -> Void)? = nil
+    /// A second finger landed: the gesture was a pinch all along, so whatever
+    /// the first finger moved goes back.
+    var onDragCancelled: (() -> Void)? = nil
     var showGrid = false
 
     @Environment(\.colorScheme) private var colorScheme
@@ -23,6 +26,7 @@ struct PlanCanvasView: View {
     @State private var baseRotation: CGFloat? = nil
     @State private var basePan: CGPoint? = nil
     @State private var dragConsumed: Bool? = nil
+    @State private var dragCancelled = false
 
     /// Tap tolerance: 22 pt converted to meters at the current zoom.
     private var toleranceMeters: Double {
@@ -83,6 +87,7 @@ struct PlanCanvasView: View {
     private var combinedGesture: some Gesture {
         let drag = DragGesture(minimumDistance: 2)
             .onChanged { value in
+                if dragCancelled { return }
                 if dragConsumed == nil {
                     let planStart = transform.toPlan(value.startLocation)
                     dragConsumed = onDragStart?(planStart, toleranceMeters) ?? false
@@ -106,11 +111,13 @@ struct PlanCanvasView: View {
                     onDragEnded?(transform.toPlan(value.location))
                 }
                 dragConsumed = nil
+                dragCancelled = false
                 basePan = nil
             }
 
         let zoom = MagnifyGesture()
             .onChanged { value in
+                cancelElementDrag()
                 if baseScale == nil { baseScale = transform.scale }
                 let newScale = min(max((baseScale ?? 60) * value.magnification, 4), 2000)
                 // Keep the view center fixed while zooming.
@@ -124,6 +131,7 @@ struct PlanCanvasView: View {
 
         let rotate = RotateGesture()
             .onChanged { value in
+                cancelElementDrag()
                 if baseRotation == nil { baseRotation = transform.rotation }
                 let raw = (baseRotation ?? 0) + CGFloat(value.rotation.radians)
                 // A pinch to zoom always carries a little twist with it. Snap
@@ -136,6 +144,13 @@ struct PlanCanvasView: View {
             .onEnded { _ in baseRotation = nil }
 
         return drag.simultaneously(with: zoom).simultaneously(with: rotate)
+    }
+
+    private func cancelElementDrag() {
+        guard dragConsumed == true else { return }
+        dragConsumed = false
+        dragCancelled = true
+        onDragCancelled?()
     }
 
     // MARK: - Grid

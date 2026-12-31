@@ -51,6 +51,9 @@ struct FloorPlanScreen: View {
         var options = PlanGenerator.Options()
         options.mode = mode
         options.showDimensions = showDimensions
+        // Somebody who asks for dimensions wants to know where the doors and
+        // partitions are, not just how big the building is.
+        options.dimensionDetail = .trade
         options.showFurniture = showFurniture
         options.showFixtures = showFixtures
         options.showRoomLabels = showLabels
@@ -151,7 +154,11 @@ struct FloorPlanScreen: View {
             ForEach(project.snapshots.sorted(by: { $0.createdAt < $1.createdAt })) { record in
                 Button {
                     project.activeSnapshotID = record.id
-                    try? context.save()
+                    do {
+                        try ProjectStore.shared.save(project, context)
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
                     load()
                 } label: {
                     if record.id == snapshot?.id {
@@ -286,7 +293,11 @@ struct FloorPlanScreen: View {
             switch hit {
             case .wall(let id):
                 if let wall = level.wall(withID: id) {
-                    var text = "Wall — \(formatter.length(wall.length)) · H \(formatter.length(wall.height)) · \(wall.source.displayName)"
+                    // What a tape reads in each room the wall is in.
+                    let sides = ClearLength.sides(of: id, in: level).map { side in
+                        "\(formatter.length(side.length)) clear" + (side.roomName.isEmpty ? "" : " in \(side.roomName)")
+                    }
+                    var text = "Wall — \(sides.joined(separator: ", ")) · H \(formatter.length(wall.height)) · \(wall.source.displayName)"
                     if let evidence = wall.evidence {
                         text += " · Confidence \(evidence.percentText)"
                     }

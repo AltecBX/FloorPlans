@@ -254,7 +254,7 @@ final class ExporterTests: XCTestCase {
 
         XCTAssertTrue(dxf.allSatisfy(\.isASCII),
                       "non-ASCII in DXF: \(dxf.filter { !$0.isASCII })")
-        XCTAssertTrue(dxf.contains("15'0\" x 12'0\""), "room dimensions reach DXF unchanged")
+        XCTAssertTrue(dxf.contains("12'0\" x 15'0\""), "room dimensions reach DXF unchanged")
         XCTAssertTrue(dxf.contains("CAFE RENOVACION")) // title block sets the name in caps
         XCTAssertTrue(dxf.contains("Jerry's Renovations"))
         XCTAssertTrue(dxf.contains("Existing Conditions - Level 1"))

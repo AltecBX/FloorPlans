@@ -55,6 +55,27 @@ public enum PlanGenerator {
         public var minimumDimensionedWallLength = 0.45
         /// Which rooms get face-to-face dimensions along their edges.
         public var interiorDimensions: InteriorDimensionStyle = .jogsOnly
+        /// How much `showDimensions` draws. The overall size suits a client's
+        /// plan; `.trade` adds the strings that set out doors, windows and
+        /// partitions, for the drawing somebody builds from.
+        public var dimensionDetail: DimensionDetail = .overall
+        /// Room sizes on labels at the full precision of the unit setting
+        /// instead of whole inches, for a drawing issued to a trade.
+        public var exactRoomDimensions = false
+        /// Labels never shrink below this height (plan meters); a room too
+        /// small for one is left unlabelled, or keyed to a list on a sheet.
+        public var minimumLabelHeight = 0.07
+        /// Door and window marks by opening, e.g. "D1", drawn beside each.
+        /// Take them from `OpeningSchedule` so plan and schedule agree.
+        public var openingMarks: [UUID: String] = [:]
+        /// Numbered work notes to tag on the plan.
+        public var keyNotes: [PlanKeyNote] = []
+        /// Text height of marks and note numbers, plan meters.
+        public var tagTextHeight = 0.13
+        /// First dimension lane's distance from the building, and the distance
+        /// between lanes, for `.trade` strings (plan meters).
+        public var dimensionLaneStart = 0.5
+        public var dimensionLaneStep = 0.42
 
         public init() {}
     }
@@ -65,6 +86,14 @@ public enum PlanGenerator {
         case jogsOnly
         case all
         case none
+    }
+
+    /// How much an outside dimension says.
+    public enum DimensionDetail: String, Codable, Hashable, CaseIterable, Sendable {
+        /// Overall width and depth, plus any side that jogs.
+        case overall
+        /// Openings, partitions and overall in separate lanes on every side.
+        case trade
     }
 
     /// Room name casing. Names arrive already capitalised ("Primary
@@ -144,6 +173,18 @@ public enum PlanGenerator {
     // MARK: - Scene generation
 
     public static func scene(for rawLevel: LevelGeometry, options: Options = Options()) -> PlanScene {
+        drawing(for: rawLevel, options: options).scene
+    }
+
+    /// The drawing, plus what a sheet around it needs to know: where the
+    /// drawing really ends, and which rooms had no space for their size.
+    struct Drawing {
+        var scene: PlanScene
+        var extent: Rect2
+        var unsized: [RoomShape]
+    }
+
+    static func drawing(for rawLevel: LevelGeometry, options: Options) -> Drawing {
         var layers: [PlanLayerKind: [PlanPrimitive]] = [:]
         func add(_ primitive: PlanPrimitive, to kind: PlanLayerKind) {
             layers[kind, default: []].append(primitive)
@@ -152,17 +193,55 @@ public enum PlanGenerator {
         let mode = options.mode
         // Doors a scan could not read hinges for get their swing derived from
         // the rooms around them; a hand-set swing always wins.
-        let level = DoorSwingInference.resolvingSwings(in: rawLevel)
+        var level = DoorSwingInference.resolvingSwings(in: rawLevel)
+        level.rooms = roomsAsDrawn(in: level, mode: mode)
 
         // ---- Room colour coding, under everything ----
         if options.showRoomColors {
-            for room in level.rooms {
+            // A room with a core standing in it goes down first and the core
+            // is cut out of it, so a closet in there keeps its own colour.
+            for room in level.rooms.filter({ $0.holes != nil }) + level.rooms.filter({ $0.holes == nil }) {
                 guard includeElement(room.changeStatus, mode: mode) else { continue }
                 guard room.polygon.count >= 3 else { continue }
                 add(.polygon(points: room.polygon,
                              fill: .roomTint(options.roomPalette.tint(for: room.type)),
                              outline: nil),
                     to: .roomFills)
+                for hole in room.holes ?? [] where hole.count >= 3 {
+                    add(.polygon(points: hole, fill: .paper, outline: nil), to: .roomFills)
+                }
+            }
+        }
+
+        // The floor runs on under a doorway, and under a wall this plan does
+        // not show. Rooms stop at the wall faces, so without this every door
+        // leaves a white slot and a removed wall a white stripe.
+        if options.showRoomColors {
+            for wall in level.walls where wall.length > 0.02 {
+                let normal = wall.direction.perpendicular
+                func floor(from: Double, to: Double) {
+                    let middle = wall.point(atOffset: (from + to) / 2)
+                    let reach = wall.thickness / 2 + 0.15
+                    guard let room = [1.0, -1.0].lazy.compactMap({ side in
+                        level.rooms.first { GeometryOps.polygonContains($0.polygon, middle + normal * (reach * side)) }
+                    }).first, includeElement(room.changeStatus, mode: mode) else { return }
+                    let half = normal * (wall.thickness / 2 + 0.005)   // no seam
+                    let a = wall.point(atOffset: from), b = wall.point(atOffset: to)
+                    add(.polygon(points: [a + half, b + half, b - half, a - half],
+                                 fill: .roomTint(options.roomPalette.tint(for: room.type)), outline: nil), to: .roomFills)
+                }
+                if !includeElement(wall.changeStatus, mode: mode) {
+                    // Only between rooms: a removed outside wall is outdoors.
+                    let probe = normal * (wall.thickness / 2 + 0.15)
+                    let both = [wall.midpoint + probe, wall.midpoint - probe].allSatisfy { p in
+                        level.rooms.contains { GeometryOps.polygonContains($0.polygon, p) }
+                    }
+                    if both { floor(from: 0, to: wall.length) }
+                } else {
+                    for opening in wall.openings where opening.kind != .window && includeElement(opening.changeStatus, mode: mode) {
+                        floor(from: max(0, opening.startOffset), to: min(wall.length, opening.endOffset))
+                    }
+                }
             }
         }
 
@@ -182,7 +261,9 @@ public enum PlanGenerator {
             }
             let fill = wallFill(for: wall.changeStatus, mode: mode)
             let kind = layerKind(for: wall.changeStatus, mode: mode)
-            emitWall(wall, pen: pen, fill: fill, mode: mode) { add($0, to: kind == .walls ? primitiveLayer(for: $0, default: kind) : kind) }
+            // Work butts against what stays; it does not run through it.
+            let trims = wall.changeStatus == .existing ? (start: nil, end: nil) : buttedEnds(of: wall, in: level, mode: mode)
+            emitWall(wall, pen: pen, fill: fill, mode: mode, trims: trims) { add($0, to: kind == .walls ? primitiveLayer(for: $0, default: kind) : kind) }
         }
 
         // ---- Room boundaries for rooms without wall references ----
@@ -211,116 +292,43 @@ public enum PlanGenerator {
             emitFixture(fixture, pen: pen) { add($0, to: layer) }
         }
 
+        // ---- Marks and note numbers ----
+        // Placed before the labels: a tag belongs beside its door, a room
+        // name can go anywhere on the floor that is left.
+        var obstacles = fixtureObstacles(level: level, options: options) + wallObstacles(level: level, options: options)
+        for hole in level.rooms.flatMap({ $0.holes ?? [] }) {
+            obstacles.append(Obstacle(rect: Rect2(containing: hole), weight: 6))
+        }
+        if !options.openingMarks.isEmpty {
+            openingTags(level: level, options: options, obstacles: &obstacles) { add($0, to: .labels) }
+        }
+        if !options.keyNotes.isEmpty {
+            keyNoteTags(level: level, options: options, obstacles: &obstacles) { add($0, to: .labels) }
+        }
+
         // ---- Dimensions ----
         if options.showDimensions {
-            let dimmed = dimensionPrimitives(level: level, options: options)
-            for p in dimmed { add(p, to: .dimensions) }
+            switch options.dimensionDetail {
+            case .overall:
+                for p in dimensionPrimitives(level: level, options: options) { add(p, to: .dimensions) }
+            case .trade:
+                let lanes = tradeDimensions(level: level, options: options)
+                for p in lanes.primitives { add(p, to: .dimensions) }
+                obstacles += lanes.interiorText
+            }
         }
 
         // ---- Room labels (name / W×D / area, CubiCasa-style) ----
+        var unsized: [RoomShape] = []
         if options.showRoomLabels {
             for room in level.rooms {
                 guard includeElement(room.changeStatus, mode: mode) else { continue }
                 guard room.polygon.count >= 3 else { continue }
-                let name = options.roomNameStyle.apply(room.name)
-
-                // A label is laid out along the room's long axis. Almost every
-                // room is wider than it is tall, so almost every label is
-                // horizontal — but a tall narrow room (a galley bath, a walk-in)
-                // cannot carry a horizontal label without it crossing the wall
-                // into the room next door, so there the block is turned to read
-                // bottom-to-top. Turning is a last resort, never a style.
-                let bounds = room.bounds
-                let turned = shouldTurnLabel(name, room: room, options: options)
-                // Along = the direction text runs; across = line stacking.
-                let along = max(turned ? bounds.height : bounds.width, 0.1)
-                let across = max(turned ? bounds.width : bounds.height, 0.1)
-
-                // Fit the label to the room: shrink until it fits with a visible
-                // margin from the walls, and never let a small room carry a
-                // label sized for a large one — otherwise a closet's name runs
-                // into its neighbour's and the two read as one word. Secondary
-                // lines are dropped for rooms too small to carry them.
-                let maxWidth = along * 0.78
-                var height = min(options.labelTextHeight, across * 0.20)
-                if let fitting = PlanTextMetrics.heightToFit(name, maxWidth: maxWidth) {
-                    height = min(height, fitting)
-                }
-                guard height >= 0.07 else { continue }
-
-                // Put the block where it is not sitting on a bathtub. The
-                // interior label point is the starting guess; if fixtures cover
-                // it, a clear spot inside the same room is used instead.
-                let anchor = labelAnchor(for: room, in: level, options: options)
-                let at = anchor.point
-
-                // Secondary lines in priority order: dimensions, then area.
-                // A line is only added when it also fits the room's width, so
-                // labels never spill across walls into the next room.
-                func fits(_ text: String, _ textHeight: Double) -> Bool {
-                    PlanTextMetrics.width(text, height: textHeight) <= maxWidth
-                }
-                var lines: [(text: String, height: Double, pen: PlanPen)] = [
-                    (name, height, .roomLabel)
-                ]
-                // Rough line capacity — limited by the room, and by how much
-                // clear floor the block actually has. A small bathroom is not
-                // improved by stacking three lines over its bathtub: the name
-                // and the size are what matter, and the rest is dropped.
-                let usable = min(across, anchor.clearance * 2 + height)
-                var budget = usable / (height * 1.6)
-                if options.showRoomDimensions, height >= 0.10, budget > 2.5,
-                   let extents = GeometryOps.orientedExtents(room.polygon) {
-                    // "W x D" only describes a room honestly when the room fills
-                    // its bounding box. For an L-shaped or irregular room the
-                    // same numbers are overall extents — labelled so nobody
-                    // multiplies them into an area the room does not have. If
-                    // the honest version does not fit, no version is drawn.
-                    let dims = options.formatter.roomDimensions(extents.width, extents.depth)
-                    let text = extents.fill >= 0.95 ? dims : dims + " overall"
-                    let dimsHeight = height * 0.78
-                    if fits(text, dimsHeight) {
-                        lines.append((text, dimsHeight, .areaLabel))
-                        budget -= 1
-                    }
-                }
-                if options.showAreaLabels, height >= 0.11, budget > 2.5 {
-                    let text = options.formatter.area(room.floorArea)
-                    let areaHeight = height * 0.68
-                    if fits(text, areaHeight) {
-                        lines.append((text, areaHeight, .areaLabel))
-                        budget -= 1
-                    }
-                }
-                if options.showCeilingHeights, let ceiling = room.ceilingHeight,
-                   height >= 0.10, budget > 2.5 {
-                    let text = "Ceiling \(options.formatter.roomDimension(ceiling))"
-                    let ceilingHeight = height * 0.68
-                    if fits(text, ceilingHeight) {
-                        lines.append((text, ceilingHeight, .areaLabel))
-                    }
-                }
-
-                // Stack the block centered on the label point. A turned block
-                // stacks across the room's width instead of its height, and
-                // reads bottom-to-top so it is never upside down.
-                let spacing = 1.45
-                let totalHeight = lines.reduce(0.0) { $0 + $1.height * spacing }
-                var offset = totalHeight / 2
-                for line in lines {
-                    offset -= line.height * spacing / 2
-                    let position = turned
-                        ? Vec2(at.x - offset, at.y)
-                        : Vec2(at.x, at.y + offset)
-                    add(.text(
-                        string: line.text,
-                        position: position,
-                        height: line.height,
-                        rotation: turned ? .pi / 2 : 0,
-                        anchor: .center,
-                        pen: line.pen
-                    ), to: .labels)
-                    offset -= line.height * spacing / 2
+                if let label = roomLabel(for: room, options: options, obstacles: obstacles) {
+                    emitRoomLabel(label) { add($0, to: .labels) }
+                    if !label.showsSize { unsized.append(room) }
+                } else {
+                    unsized.append(room)
                 }
             }
         }
@@ -359,7 +367,15 @@ public enum PlanGenerator {
         // ---- Bounds ----
         var bounds = level.bounds
         if bounds.isNull { bounds = Rect2(minX: 0, minY: 0, maxX: 1, maxY: 1) }
-        bounds = bounds.expanded(by: options.showDimensions ? options.dimensionOffset * 2.1 + 0.7 : 0.6)
+        // Text and strings count by what they actually take up: a long field
+        // note beside an outside wall must not run off the sheet.
+        var extent = bounds
+        for kind in [PlanLayerKind.walls, .newConstruction, .demolition, .dimensions, .annotations, .labels] {
+            for primitive in layers[kind] ?? [] { extent.include(PlanGenerator.extent(of: primitive)) }
+        }
+        bounds = bounds.expanded(by: options.showDimensions && options.dimensionDetail == .overall
+            ? options.dimensionOffset * 2.1 + 0.7 : 0.6)
+        bounds.include(extent.expanded(by: 0.2))
 
         // ---- Scale bar & north arrow ----
         if options.showScaleBar {
@@ -385,7 +401,54 @@ public enum PlanGenerator {
             guard let prims = layers[kind], !prims.isEmpty else { return nil }
             return PlanLayer(kind: kind, primitives: prims)
         }
-        return PlanScene(layers: planLayers, bounds: bounds, levelName: level.name)
+        return Drawing(scene: PlanScene(layers: planLayers, bounds: bounds, levelName: level.name),
+                       extent: extent, unsized: unsized)
+    }
+
+    /// The rooms as this plan should name them. A new wall can divide a room
+    /// long before it is built; the existing and demolition plans show the
+    /// property without that wall, so there the room is still one.
+    static func roomsAsDrawn(in level: LevelGeometry, mode: PlanRenderMode) -> [RoomShape] {
+        guard mode == .existing || mode == .demolition else { return level.rooms }
+        var rooms = level.rooms
+        for wall in level.walls where wall.changeStatus == .new && wall.length > 0.1 {
+            let normal = wall.direction.perpendicular * (wall.thickness / 2 + 0.05)
+            let sides = [wall.midpoint + normal, wall.midpoint - normal].compactMap { p in
+                rooms.firstIndex { GeometryOps.polygonContains($0.polygon, p) }
+            }
+            guard sides.count == 2, sides[0] != sides[1],
+                  let outline = RoomRebuilder.mergedOutline(rooms[sides[0]].polygon, rooms[sides[1]].polygon) else { continue }
+            // Dividing kept the room's identity on the larger part.
+            let keep = rooms[sides[0]].floorArea >= rooms[sides[1]].floorArea ? sides[0] : sides[1]
+            let drop = keep == sides[0] ? sides[1] : sides[0]
+            let holes = (rooms[keep].holes ?? []) + (rooms[drop].holes ?? [])
+            rooms[keep].holes = holes.isEmpty ? nil : holes
+            rooms[keep].polygon = outline
+            rooms.remove(at: drop)
+        }
+        return rooms
+    }
+
+    /// Floor area of a level as `mode` shows it, for the title block: the floor
+    /// a wall not yet built will stand on still counts as floor today.
+    public static func floorArea(of level: LevelGeometry, mode: PlanRenderMode = .existing) -> Double {
+        roomsAsDrawn(in: level, mode: mode)
+            .filter { includeElement($0.changeStatus, mode: mode) }
+            .reduce(0) { $0 + $1.floorArea }
+    }
+
+    /// How far short of its centerline end a wall stops because another wall
+    /// that stays is standing there. Nil for a free end or a shared corner
+    /// with the same work.
+    static func buttedEnds(of wall: Wall, in level: LevelGeometry, mode: PlanRenderMode) -> (start: Double?, end: Double?) {
+        func trim(_ tip: Vec2) -> Double? {
+            level.walls.filter { other in
+                other.id != wall.id && other.changeStatus == .existing
+                    && abs(other.direction.cross(wall.direction)) > 0.5
+                    && GeometryOps.distanceToSegment(tip, other.start, other.end) <= other.thickness / 2 + 0.03
+            }.map { $0.thickness / 2 }.max()
+        }
+        return (trim(wall.start), trim(wall.end))
     }
 
     /// Routes wall-body primitives to .walls and opening symbols to .openings.
@@ -400,117 +463,16 @@ public enum PlanGenerator {
             default:
                 return kind
             }
+        case .polygon(_, _, let outline):
+            // Work inside a wall that stays belongs with the work.
+            switch outline {
+            case .wallNew?: return .newConstruction
+            case .wallDemolished?: return .demolition
+            default: return kind
+            }
         default:
             return kind
         }
-    }
-
-    // MARK: - Room label placement
-
-    /// Whether a room's label has to be turned to read bottom-to-top.
-    ///
-    /// Only when both are true: the room is clearly taller than it is wide,
-    /// and the name genuinely will not fit across it at a legible size. A room
-    /// that can hold its label horizontally always gets it horizontally —
-    /// sideways text on a plan that did not need it is just harder to read.
-    static func shouldTurnLabel(_ name: String, room: RoomShape, options: Options) -> Bool {
-        let bounds = room.bounds
-        // A room that is not clearly taller than it is wide never turns.
-        guard bounds.height > bounds.width * 1.35 else { return false }
-
-        // The block is as wide as its widest line, which is usually the size
-        // rather than the name — judging by the name alone turns rooms that
-        // then overrun anyway, and leaves flat ones that did not need it.
-        var widest = name
-        var widestScale = 1.0
-        if options.showRoomDimensions, let extents = GeometryOps.orientedExtents(room.polygon) {
-            let dims = options.formatter.roomDimensions(extents.width, extents.depth)
-            // Secondary lines are drawn at 0.78 of the name's height, so their
-            // demand on width is scaled to compare like with like.
-            if PlanTextMetrics.width(dims, height: 0.78) > PlanTextMetrics.width(widest, height: 1) {
-                widest = dims
-                widestScale = 0.78
-            }
-        }
-
-        func achievableHeight(along: Double, across: Double) -> Double {
-            let fitting = PlanTextMetrics.heightToFit(widest, maxWidth: max(along, 0.1) * 0.78)
-                .map { $0 / widestScale }
-            return min(options.labelTextHeight,
-                       max(across, 0.1) * 0.20,
-                       fitting ?? .greatestFiniteMagnitude)
-        }
-
-        let lying = achievableHeight(along: bounds.width, across: bounds.height)
-        let turned = achievableHeight(along: bounds.height, across: bounds.width)
-        // Turning has to buy a materially bigger label, not a rounding error.
-        return turned > lying * 1.35
-    }
-
-    /// Where a room's label block sits.
-    ///
-    /// The interior label point is the starting guess. When fixtures cover it —
-    /// a bath's tub and vanity leave very little clear floor — candidate points
-    /// inside the room are scored by how far they sit from the nearest fixture,
-    /// and the clearest one near the middle of the room wins. A label printed
-    /// over a bathtub is unreadable on the sheet and unusable on site.
-    static func labelAnchor(for room: RoomShape, in level: LevelGeometry, options: Options)
-        -> (point: Vec2, clearance: Double) {
-        let start = room.labelPoint
-        let openRoom = Double.greatestFiniteMagnitude
-
-        // Only things actually on the sheet move a label. A bed that is not
-        // drawn must not push the bedroom's name into a wall.
-        let obstacles: [[Vec2]] = level.fixtures.compactMap { fixture in
-            let isFurniture = fixture.category.isFurniture
-            guard isFurniture ? options.showFurniture : options.showFixtures else { return nil }
-            guard includeElement(fixture.changeStatus, mode: options.mode) else { return nil }
-            let corners = fixture.corners
-            guard corners.count >= 3 else { return nil }
-            let inRoom = fixture.roomID == room.id
-                || GeometryOps.polygonContains(room.polygon, fixture.center)
-            return inRoom ? corners : nil
-        }
-        guard !obstacles.isEmpty else { return (start, openRoom) }
-
-        func clearance(_ point: Vec2) -> Double {
-            var nearest = Double.greatestFiniteMagnitude
-            for corners in obstacles {
-                let distance = GeometryOps.polygonContains(corners, point)
-                    ? 0
-                    : GeometryOps.distanceToPolygonBoundary(corners, point)
-                nearest = min(nearest, distance)
-            }
-            return nearest
-        }
-
-        // Good enough where it is: half a metre of clear floor around the point.
-        let startClearance = clearance(start)
-        if startClearance >= 0.5 { return (start, startClearance) }
-
-        // Otherwise search the room on a fixed grid — deterministic, so the
-        // same plan always draws the same way.
-        let bounds = room.bounds
-        var best = start
-        var bestScore = startClearance
-        let steps = 8
-        for i in 1..<steps {
-            for j in 1..<steps {
-                let candidate = Vec2(
-                    bounds.minX + bounds.width * Double(i) / Double(steps),
-                    bounds.minY + bounds.height * Double(j) / Double(steps))
-                guard GeometryOps.polygonContains(room.polygon, candidate) else { continue }
-                // Prefer clear floor, then the middle of the room, so the label
-                // does not drift into a corner when several spots are equal.
-                let pull = candidate.distance(to: bounds.center) * 0.15
-                let score = min(clearance(candidate), 0.9) - pull
-                if score > bestScore {
-                    bestScore = score
-                    best = candidate
-                }
-            }
-        }
-        return (best, clearance(best))
     }
 
     // MARK: - Wall emission
@@ -522,6 +484,7 @@ public enum PlanGenerator {
         pen: PlanPen,
         fill: PlanFill,
         mode: PlanRenderMode,
+        trims: (start: Double?, end: Double?) = (nil, nil),
         emit: (PlanPrimitive) -> Void
     ) {
         let dir = wall.direction
@@ -539,29 +502,63 @@ public enum PlanGenerator {
             }
             .sorted { $0.startOffset < $1.startOffset }
 
+        // Work in a wall that otherwise stays: a removed opening walled up
+        // (proposed plan) and wall cut out for a new one (demolition plan).
+        // Drawn as the work it is, or the plan shows solid old wall where
+        // somebody has to build, and whole wall where somebody has to cut.
+        var infill: [(from: Double, to: Double)] = []
+        var cuts: [(from: Double, to: Double)] = []
+        if wall.changeStatus == .existing {
+            if mode == .proposed {
+                infill = wall.openings.filter { $0.changeStatus == .demolish }
+                    .flatMap { PlanKeyNotes.closedSpans(of: $0, on: wall) }
+            } else if mode == .demolition {
+                for o in wall.openings where o.changeStatus == .new {
+                    var spans = [(from: max(0, o.startOffset), to: min(len, o.endOffset))]
+                    for other in openings {
+                        spans = spans.flatMap { span -> [(from: Double, to: Double)] in
+                            [(from: span.from, to: min(span.to, other.startOffset)),
+                             (from: max(span.from, other.endOffset), to: span.to)].filter { $0.to - $0.from > 0.02 }
+                        }
+                    }
+                    cuts += spans
+                }
+            }
+        }
+
         // Solid wall segments between openings.
         var segments: [(Double, Double)] = []
         var cursor = 0.0
-        for o in openings {
-            let s = max(0, o.startOffset)
-            let e = min(len, o.endOffset)
+        let gaps = (openings.map { (from: $0.startOffset, to: $0.endOffset) } + infill + cuts).sorted { $0.from < $1.from }
+        for gap in gaps {
+            let s = max(0, gap.from)
+            let e = min(len, gap.to)
             if s > cursor + 0.005 { segments.append((cursor, s)) }
             cursor = max(cursor, e)
         }
         if cursor < len - 0.005 { segments.append((cursor, len)) }
-        if segments.isEmpty && openings.isEmpty { segments = [(0, len)] }
+        if segments.isEmpty && gaps.isEmpty { segments = [(0, len)] }
 
         // Extend outermost segment ends by half thickness so corners close.
         for (i, seg) in segments.enumerated() {
             var s = seg.0
             var e = seg.1
-            if i == 0 && s <= 0.005 { s -= ht }
-            if i == segments.count - 1 && e >= len - 0.005 { e += ht }
+            if i == 0 && s <= 0.005 { s += trims.start ?? -ht }
+            if i == segments.count - 1 && e >= len - 0.005 { e -= trims.end ?? -ht }
+            guard e > s else { continue }
             let p1 = wall.start + dir * s
             let p2 = wall.start + dir * e
             let corners = [p1 + perp * ht, p2 + perp * ht, p2 - perp * ht, p1 - perp * ht]
             emit(.polygon(points: corners, fill: fill, outline: pen))
         }
+
+        func block(_ span: (from: Double, to: Double), fill: PlanFill, pen: PlanPen) {
+            let p1 = wall.start + dir * span.from, p2 = wall.start + dir * span.to
+            emit(.polygon(points: [p1 + perp * ht, p2 + perp * ht, p2 - perp * ht, p1 - perp * ht],
+                          fill: fill, outline: pen))
+        }
+        for span in infill { block(span, fill: .wallNewPoche, pen: .wallNew) }
+        for span in cuts { block(span, fill: .none, pen: .wallDemolished) }
 
         // Opening symbols.
         for o in openings {
@@ -989,13 +986,14 @@ public enum PlanGenerator {
         let extDir = (lineA - measuredA)
         let extLen = extDir.length
         let extUnit = extLen > 1e-9 ? extDir / extLen : Vec2(0, 1)
-        emit(.line(a: measuredA + extUnit * min(0.08, extLen), b: lineA + extUnit * 0.08, pen: .dimension))
-        emit(.line(a: measuredB + extUnit * min(0.08, extLen), b: lineB + extUnit * 0.08, pen: .dimension))
+        let overrun = textHeight * 0.5
+        emit(.line(a: measuredA + extUnit * min(overrun, extLen), b: lineA + extUnit * overrun, pen: .dimension))
+        emit(.line(a: measuredB + extUnit * min(overrun, extLen), b: lineB + extUnit * overrun, pen: .dimension))
         emit(.line(a: lineA, b: lineB, pen: .dimension))
 
         // Architectural tick marks.
         let axis = (lineB - lineA).normalized
-        let tick = (axis + extUnit).normalized * 0.09
+        let tick = (axis + extUnit).normalized * (textHeight * 0.56)
         emit(.line(a: lineA - tick, b: lineA + tick, pen: .dimension))
         emit(.line(a: lineB - tick, b: lineB + tick, pen: .dimension))
 
@@ -1149,8 +1147,14 @@ public enum PlanGenerator {
         for line in block.summaryLines where !clean(line).isEmpty {
             rows.append((clean(line), textHeight, .roomLabel))
         }
+        // What the drawing is comes with it: a demolition plan that does not
+        // say so has been built from by mistake before.
+        let title = [clean(block.planTitle), clean(block.dateText)].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        if !title.isEmpty { rows.append((title, textHeight, .text)) }
         let address = clean(block.address)
         if !address.isEmpty { rows.append((address, textHeight * 0.95, .text)) }
+        let contact = [clean(block.contact), clean(block.license ?? "")].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        if !contact.isEmpty { rows.append((contact, textHeight * 0.9, .text)) }
         let note = clean(block.note)
         if !note.isEmpty { rows.append((note, textHeight * 0.9, .annotation)) }
         guard !rows.isEmpty else { return planBounds }

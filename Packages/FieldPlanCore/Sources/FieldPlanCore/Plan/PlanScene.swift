@@ -30,6 +30,9 @@ public enum PlanPen: String, Codable, CaseIterable, Sendable {
     case wallUncertain    // wall with low evidence — heavy, dashed, warning colour
     case finding          // missing-space finding — hatch and outline
     case photoMarker      // positioned photo marker
+    case tag              // door and window marks, note numbers — thin, solid
+    case sheetFrame       // border and rules of a drawing sheet
+    case sheetTitle       // the names that matter in a title block
 }
 
 /// A photo taken during the scan, placed where it was taken from.
@@ -148,6 +151,7 @@ public enum PlanFill: Codable, Hashable, Sendable {
     case wallPoche        // solid cut-wall fill
     case wallNewPoche     // new wall fill (rendered lighter / hatched)
     case fixtureFill      // very light fill
+    case paper            // blank sheet: a tag that has to read over linework
     /// Room colour coding. The generator resolves the palette so every
     /// renderer paints the same colour — a room is never tinted one way on
     /// screen and another in the exported sheet.
@@ -266,6 +270,14 @@ public struct PlanTitleBlock: Codable, Hashable, Sendable {
     public var contact: String
     /// Optional flag line, e.g. "SAMPLE DATA — not a field measurement".
     public var note: String
+    /// Who the drawing is for.
+    public var clientName: String?
+    /// Contractor license, as it should read: "Lic. #123456".
+    public var license: String?
+    /// Which floor, e.g. "First Floor".
+    public var levelName: String?
+    /// "A-1", or "A-1 of 3".
+    public var sheetNumber: String?
 
     public init(
         style: Style = .centered,
@@ -277,7 +289,11 @@ public struct PlanTitleBlock: Codable, Hashable, Sendable {
         dateText: String = "",
         preparedBy: String = "",
         contact: String = "",
-        note: String = ""
+        note: String = "",
+        clientName: String? = nil,
+        license: String? = nil,
+        levelName: String? = nil,
+        sheetNumber: String? = nil
     ) {
         self.style = style
         self.summaryLines = summaryLines
@@ -289,11 +305,16 @@ public struct PlanTitleBlock: Codable, Hashable, Sendable {
         self.preparedBy = preparedBy
         self.contact = contact
         self.note = note
+        self.clientName = clientName
+        self.license = license
+        self.levelName = levelName
+        self.sheetNumber = sheetNumber
     }
 
     /// True when there is nothing at all to draw.
     public var isEmpty: Bool {
-        ([projectName, address, planTitle, totalArea, dateText, preparedBy, contact, note]
+        ([projectName, address, planTitle, totalArea, dateText, preparedBy, contact, note,
+          clientName ?? "", license ?? "", levelName ?? "", sheetNumber ?? ""]
             + summaryLines)
             .allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
@@ -304,11 +325,15 @@ public struct PlanScene: Codable, Hashable, Sendable {
     public var layers: [PlanLayer]
     public var bounds: Rect2
     public var levelName: String
+    /// Set when the scene is a composed page: `bounds` is then exactly the
+    /// paper, so filling the page with it prints to scale.
+    public var sheet: PlanSheetInfo?
 
-    public init(layers: [PlanLayer], bounds: Rect2, levelName: String) {
+    public init(layers: [PlanLayer], bounds: Rect2, levelName: String, sheet: PlanSheetInfo? = nil) {
         self.layers = layers
         self.bounds = bounds
         self.levelName = levelName
+        self.sheet = sheet
     }
 
     public func layer(_ kind: PlanLayerKind) -> PlanLayer? {

@@ -17,9 +17,13 @@ struct ExportScreen: View {
     @State private var includeFurniture = false
     @State private var includeFixtures = true
     @State private var includeTitleBlock = true
+    @State private var paper: PlanPaper = .letter
     @State private var shareItem: ShareFile? = nil
     @State private var errorMessage: String? = nil
     @State private var working = false
+    @State private var packing = false
+    /// A package that is ready but had to leave something out.
+    @State private var incomplete: ProjectStore.PackageResult? = nil
 
     private var currentLevel: LevelGeometry? {
         guard let snapshot else { return nil }
@@ -28,7 +32,7 @@ struct ExportScreen: View {
 
     var body: some View {
         Form {
-            Section("Floor Plan Export") {
+            Section {
                 if let snapshot, snapshot.levels.count > 1 {
                     Picker("Level", selection: Binding(
                         get: { levelID ?? snapshot.levels.first?.id },
@@ -41,18 +45,28 @@ struct ExportScreen: View {
                 Picker("Plan", selection: $mode) {
                     ForEach(PlanRenderMode.allCases, id: \.self) { Text($0.displayName).tag($0) }
                 }
-                Toggle("Dimensions", isOn: $includeDimensions)
+                Toggle("Dimensions and door marks", isOn: $includeDimensions)
                 Toggle("Room areas", isOn: $includeAreas)
                 Toggle("Fixtures", isOn: $includeFixtures)
                 Toggle("Furniture", isOn: $includeFurniture)
-                Toggle("Title block (address + your company)", isOn: $includeTitleBlock)
+                Toggle("Drawing sheet with title block", isOn: $includeTitleBlock)
+                if includeTitleBlock {
+                    Picker("Paper", selection: $paper) {
+                        ForEach(PlanPaper.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    }
+                }
 
+                exportButton("Floor Plan PDF (to scale)", icon: "doc.richtext") { try exportPDF() }
                 exportButton("Floor Plan PNG", icon: "photo") { try exportPNG() }
                 exportButton("Floor Plan JPG", icon: "photo.on.rectangle") { try exportJPG() }
                 exportButton("3D Dollhouse PNG", icon: "cube.fill") { try export3DPNG() }
                 exportButton("3D Dollhouse JPG", icon: "cube") { try export3DJPG() }
                 exportButton("Floor Plan SVG (vector)", icon: "square.on.circle") { try exportSVG() }
                 exportButton("DXF for CAD", icon: "square.grid.3x3.square") { try exportDXF() }
+            } header: {
+                Text("Floor Plan Export")
+            } footer: {
+                Text("A drawing sheet is a real page: the plan at an architectural scale, with your title block, a legend and numbered work notes. Print the PDF at 100% and a scale ruler reads true. DXF is full size in inches.")
             }
 
             Section {
@@ -93,9 +107,19 @@ struct ExportScreen: View {
             }
 
             Section {
-                exportButton(".fieldplan Package (backup / transfer)", icon: "shippingbox") {
-                    try ProjectStore.shared.exportPackage(project)
+                Button {
+                    packProject()
+                } label: {
+                    if packing {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Packing the project…")
+                        }
+                    } else {
+                        Label(".fieldplan Package (backup / transfer)", systemImage: "shippingbox")
+                    }
                 }
+                .disabled(packing)
             } header: {
                 Text("Complete Project")
             } footer: {
@@ -107,6 +131,20 @@ struct ExportScreen: View {
         .onAppear(perform: load)
         .sheet(item: $shareItem) { file in
             ShareSheet(items: [file.url])
+        }
+        .alert("Some Files Are Missing", isPresented: Binding(
+            get: { incomplete != nil },
+            set: { if !$0 { incomplete = nil } })) {
+            Button("Share Without Them") {
+                if let url = incomplete?.url { shareItem = ShareFile(url: url) }
+                incomplete = nil
+            }
+            Button("Cancel", role: .cancel) { incomplete = nil }
+        } message: {
+            let skipped = incomplete?.skipped ?? []
+            Text("These could not be read and are not in the package:\n"
+                 + skipped.prefix(6).joined(separator: "\n")
+                 + (skipped.count > 6 ? "\nand \(skipped.count - 6) more" : ""))
         }
         .alert("Export Error", isPresented: .constant(errorMessage != nil)) {
             Button("OK") { errorMessage = nil }
@@ -131,6 +169,26 @@ struct ExportScreen: View {
         }
     }
 
+    /// Runs off the main thread: a scanned house can take a while to pack.
+    private func packProject() {
+        guard !packing else { return }
+        packing = true
+        Task { @MainActor in
+            defer { packing = false }
+            do {
+                let result = try await ProjectStore.shared.makePackage(project)
+                if result.skipped.isEmpty {
+                    shareItem = ShareFile(url: result.url)
+                } else {
+                    incomplete = result
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+                AppLog.export.error("Package failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
     private func load() {
         do {
             snapshot = try ProjectStore.shared.activeSnapshot(for: project, context: context)
@@ -141,49 +199,27 @@ struct ExportScreen: View {
 
     // MARK: - Exports
 
-    private func planOptions(for level: LevelGeometry) -> PlanGenerator.Options {
+    private func planOptions() -> PlanGenerator.Options {
         var options = PlanGenerator.Options()
         options.mode = mode
         options.showDimensions = includeDimensions
+        options.dimensionDetail = .trade
         options.showAreaLabels = includeAreas
         options.showRoomLabels = true
         options.showFurniture = includeFurniture
         options.showFixtures = includeFixtures
         options.formatter = SettingsStore.shared.formatter
-        if includeTitleBlock { options.titleBlock = titleBlock(for: level) }
         return options
     }
 
-    /// Identifies a plan that leaves the phone: the property it describes, when
-    /// it was measured, and who measured it. Everything is pre-formatted here so
-    /// the drawing engine stays free of branding and locale decisions.
-    private func titleBlock(for level: LevelGeometry) -> PlanTitleBlock {
-        let settings = SettingsStore.shared
-        let meta = project.meta
-        let address = [meta.address, meta.unit]
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-            .joined(separator: ", ")
-        let contact = [settings.companyPhone, settings.companyEmail, settings.companyLicense]
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-            .joined(separator: "  ·  ")
-        let area = ProjectSummaryStats.compute(levels: [level]).totalFloorArea
-        let allLevels = snapshot?.levels ?? [level]
-        let formatter = settings.formatter
-        let summary = PlanAreaSummary.lines(levels: allLevels, formatter: formatter)
-        let date = meta.inspectionDate ?? meta.createdAt
-        return PlanTitleBlock(
-            style: .centered,
-            summaryLines: summary,
-            projectName: meta.name,
-            address: address,
-            planTitle: "\(mode.displayName) — \(level.name)",
-            totalArea: formatter.sheetArea(area),
-            dateText: date.formatted(date: .abbreviated, time: .omitted),
-            preparedBy: settings.companyName,
-            contact: contact,
-            note: meta.notes.hasPrefix("SAMPLE DATA") ? "SAMPLE DATA — not a field measurement" : "")
+    /// The drawing every plan export shares: a page at scale, or just the plan.
+    private func planScene(for level: LevelGeometry) -> PlanScene {
+        if includeTitleBlock {
+            return PlanSheetSupport.scene(
+                project: project, level: level, levels: snapshot?.levels ?? [level],
+                options: planOptions(), tradeDetail: includeDimensions, paper: paper)
+        }
+        return PlanGenerator.scene(for: level, options: planOptions())
     }
 
     private func requireLevel() throws -> LevelGeometry {
@@ -194,12 +230,24 @@ struct ExportScreen: View {
     }
 
     private func fileURL(_ name: String) -> URL {
-        ProjectStore.shared.exportsDir(project.id).appendingPathComponent(name)
+        ProjectStore.shared.exportsDir(project.id).appendingPathComponent(PlanSheetSupport.fileName(name))
+    }
+
+    private func exportPDF() throws -> URL {
+        let level = try requireLevel()
+        // A PDF is always a page; without one there is nothing to be to scale.
+        let scene = PlanSheetSupport.scene(
+            project: project, level: level, levels: snapshot?.levels ?? [level],
+            options: planOptions(), tradeDetail: includeDimensions, paper: paper)
+        let title = "\(project.name) — \(level.name) (\(mode.displayName))"
+        let url = fileURL("\(level.name) \(mode.displayName).pdf")
+        try PlanSheetSupport.pdfData(for: scene, title: title).write(to: url, options: .atomic)
+        return url
     }
 
     private func exportPNG() throws -> URL {
         let level = try requireLevel()
-        let scene = PlanGenerator.scene(for: level, options: planOptions(for: level))
+        let scene = planScene(for: level)
         let image = PlanImageRenderer.image(for: scene)
         guard let data = image.pngData() else {
             throw ProjectStore.StoreError.importUnreadable("PNG encoding failed.")
@@ -225,7 +273,7 @@ struct ExportScreen: View {
 
     private func exportJPG() throws -> URL {
         let level = try requireLevel()
-        let scene = PlanGenerator.scene(for: level, options: planOptions(for: level))
+        let scene = planScene(for: level)
         let image = PlanImageRenderer.image(for: scene)
         guard let data = image.jpegData(compressionQuality: 0.92) else {
             throw ProjectStore.StoreError.importUnreadable("JPG encoding failed.")
@@ -263,7 +311,7 @@ struct ExportScreen: View {
         let output = OBJExporter.export(levels: snapshot.levels, options: options)
         let url = fileURL("\(project.name) model.zip")
         try ZipArchive.write(entries: [
-            ZipEntry(path: "\(project.name).obj", data: Data(output.obj.utf8)),
+            ZipEntry(path: "\(PlanSheetSupport.fileName(project.name)).obj", data: Data(output.obj.utf8)),
             ZipEntry(path: "fieldplan.mtl", data: Data(output.mtl.utf8)),
         ], to: url)
         return url
@@ -273,7 +321,7 @@ struct ExportScreen: View {
         guard let snapshot else { throw ProjectStore.StoreError.importUnreadable("No plan data.") }
         let csv = CSVExporter.openingSchedule(levels: snapshot.levels, formatter: SettingsStore.shared.formatter)
         let url = fileURL("doors-windows.csv")
-        try Data(csv.utf8).write(to: url, options: .atomic)
+        try CSVExporter.fileData(csv).write(to: url, options: .atomic)
         return url
     }
 
@@ -281,13 +329,13 @@ struct ExportScreen: View {
         guard let snapshot else { throw ProjectStore.StoreError.importUnreadable("No plan data.") }
         let csv = CSVExporter.contractorQuantities(levels: snapshot.levels, formatter: SettingsStore.shared.formatter)
         let url = fileURL("quantities.csv")
-        try Data(csv.utf8).write(to: url, options: .atomic)
+        try CSVExporter.fileData(csv).write(to: url, options: .atomic)
         return url
     }
 
     private func exportSVG() throws -> URL {
         let level = try requireLevel()
-        let scene = PlanGenerator.scene(for: level, options: planOptions(for: level))
+        let scene = planScene(for: level)
         var svgOptions = SVGExporter.Options()
         svgOptions.title = "\(project.name) — \(level.name) (\(mode.displayName))"
         let svg = SVGExporter.svg(for: scene, options: svgOptions)
@@ -298,9 +346,9 @@ struct ExportScreen: View {
 
     private func exportDXF() throws -> URL {
         let level = try requireLevel()
-        let scene = PlanGenerator.scene(for: level, options: planOptions(for: level))
+        let scene = planScene(for: level)
         let dxf = DXFExporter.dxf(for: scene)
-        let url = fileURL("\(level.name) \(mode.displayName).dxf")
+        let url = fileURL("\(level.name) \(mode.displayName) (inches).dxf")
         try Data(dxf.utf8).write(to: url, options: .atomic)
         return url
     }
@@ -309,7 +357,7 @@ struct ExportScreen: View {
         guard let snapshot else { throw ProjectStore.StoreError.importUnreadable("No plan data.") }
         let csv = CSVExporter.roomSchedule(levels: snapshot.levels, formatter: SettingsStore.shared.formatter)
         let url = fileURL("rooms.csv")
-        try Data(csv.utf8).write(to: url, options: .atomic)
+        try CSVExporter.fileData(csv).write(to: url, options: .atomic)
         return url
     }
 
@@ -323,7 +371,7 @@ struct ExportScreen: View {
             roomNames: roomNames,
             formatter: SettingsStore.shared.formatter)
         let url = fileURL("measurements.csv")
-        try Data(csv.utf8).write(to: url, options: .atomic)
+        try CSVExporter.fileData(csv).write(to: url, options: .atomic)
         return url
     }
 
@@ -331,9 +379,9 @@ struct ExportScreen: View {
         guard let snapshot else { throw ProjectStore.StoreError.importUnreadable("No plan data.") }
         var snapshots: [PlanSnapshot] = []
         for record in project.snapshots {
-            if let s = try? ProjectStore.shared.loadSnapshot(projectID: project.id, snapshotID: record.id) {
-                snapshots.append(s)
-            }
+            // A version that cannot be read stops the export: a file with one
+            // silently missing would be taken for the whole project.
+            snapshots.append(try ProjectStore.shared.loadSnapshot(projectID: project.id, snapshotID: record.id))
         }
         if snapshots.isEmpty { snapshots = [snapshot] }
         let archive = ProjectArchive(
