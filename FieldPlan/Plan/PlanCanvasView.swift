@@ -20,10 +20,11 @@ struct PlanCanvasView: View {
     var showGrid = false
 
     @Environment(\.colorScheme) private var colorScheme
+    /// Where the user has moved the plan to; only read once `userMoved`.
     @State private var transform = PlanViewTransform()
-    /// What the view was last fitted to, and whether it has been moved since.
-    @State private var fitted: Rect2? = nil
     @State private var userMoved = false
+    /// The drawing the view is fitted to until then.
+    @State private var fitted: Rect2? = nil
     @State private var baseScale: CGFloat? = nil
     @State private var baseRotation: CGFloat? = nil
     @State private var basePan: CGPoint? = nil
@@ -31,91 +32,87 @@ struct PlanCanvasView: View {
     @State private var dragCancelled = false
 
     /// Tap tolerance: 22 pt converted to meters at the current zoom.
-    private var toleranceMeters: Double {
-        Double(22 / max(transform.scale, 1))
+    private func tolerance(_ view: PlanViewTransform) -> Double {
+        Double(22 / max(view.scale, 1))
     }
 
     var body: some View {
         GeometryReader { geo in
+            let view = current(in: geo.size)
             Canvas { context, size in
                 if showGrid {
-                    drawGrid(context: context, size: size)
+                    drawGrid(context: context, size: size, transform: view)
                 }
                 PlanSceneRenderer.draw(
                     scene, in: context,
-                    transform: transform,
+                    transform: view,
                     visibleLayers: visibleLayers,
                     dark: colorScheme == .dark,
                     overlay: overlay)
             }
             .background(Color(colorScheme == .dark ? .black : .systemBackground))
             .contentShape(Rectangle())
-            .gesture(combinedGesture)
+            .gesture(combinedGesture(in: geo.size))
             .onTapGesture { location in
-                onTap?(transform.toPlan(location), toleranceMeters)
+                onTap?(view.toPlan(location), tolerance(view))
             }
             .onTapGesture(count: 2) {
-                withAnimation(.easeOut(duration: 0.25)) {
-                    fit(size: geo.size)
-                }
                 userMoved = false
+                fitted = scene.bounds
             }
-            .onAppear { fitIfNeeded(size: geo.size) }
-            // The plan is often read from disk after this view is on screen.
-            // Fitting the empty drawing would leave the real one off the edge.
-            .onChange(of: scene.bounds) { _, _ in fitIfNeeded(size: geo.size) }
-            // Nor is the first size the real one: a screen sliding in can lay
-            // this out as a sliver before it gets its room.
+            .onAppear { fitted = fitBounds }
+            .onChange(of: scene.bounds) { _, _ in fitted = fitBounds }
             .onChange(of: geo.size) { oldSize, newSize in
-                if userMoved {
-                    // Keep what was in the middle in the middle.
-                    transform.offset.x += (newSize.width - oldSize.width) / 2
-                    transform.offset.y += (newSize.height - oldSize.height) / 2
-                    transform.viewCenter = CGPoint(x: newSize.width / 2, y: newSize.height / 2)
-                } else {
-                    fitted = nil
-                    fitIfNeeded(size: newSize)
-                }
+                guard userMoved else { return }
+                // Keep what was in the middle in the middle.
+                transform.offset.x += (newSize.width - oldSize.width) / 2
+                transform.offset.y += (newSize.height - oldSize.height) / 2
+                transform.viewCenter = CGPoint(x: newSize.width / 2, y: newSize.height / 2)
             }
         }
         .clipped()
     }
 
-    /// Fits the drawing until the user moves it. An empty plan has bounds too,
-    /// so "the first drawing" is not enough: the view would settle on a blank
-    /// square metre and the real plan, read from disk a moment later, would be
-    /// off the edge. Small changes, like a wall being edited, do not re-fit.
-    private func fitIfNeeded(size: CGSize) {
-        let bounds = scene.bounds
-        guard !userMoved, !bounds.isNull, bounds.width > 0.01, bounds.height > 0.01,
-              size.width > 100, size.height > 100 else { return }
-        if let last = fitted {
-            let span = max(last.width, last.height)
-            let grew = max(bounds.width, bounds.height) / max(span, 0.01)
-            guard grew > 1.5 || grew < 0.6 || bounds.center.distance(to: last.center) > span / 2 else { return }
-        }
-        fit(size: size)
-        fitted = bounds
+    /// Until the user moves it the plan is fitted to the space there is, worked
+    /// out at every draw. It is not set from appear and change events: a screen
+    /// sliding in, with a plan still being read from disk, can lose those, and
+    /// then the plan opens off the edge.
+    private func current(in size: CGSize) -> PlanViewTransform {
+        userMoved ? transform : PlanViewTransform.fitting(bounds: fitBounds, in: size)
     }
 
-    private func fit(size: CGSize) {
-        transform = PlanViewTransform.fitting(bounds: scene.bounds, in: size)
+    /// Small changes, like a wall being edited, do not re-fit the view.
+    private var fitBounds: Rect2 {
+        let bounds = scene.bounds
+        guard let last = fitted, !last.isNull, !bounds.isNull else { return bounds }
+        let span = max(last.width, last.height)
+        guard span > 0.01 else { return bounds }
+        let grew = max(bounds.width, bounds.height) / span
+        let moved = bounds.center.distance(to: last.center) > span / 2
+        return grew > 1.5 || grew < 0.6 || moved ? bounds : last
+    }
+
+    /// The view belongs to the user from the first touch that moves something.
+    private func takeOver(in size: CGSize) {
+        guard !userMoved else { return }
+        transform = current(in: size)
+        userMoved = true
     }
 
     // MARK: - Gestures
 
-    private var combinedGesture: some Gesture {
+    private func combinedGesture(in size: CGSize) -> some Gesture {
         let drag = DragGesture(minimumDistance: 2)
             .onChanged { value in
                 if dragCancelled { return }
                 if dragConsumed == nil {
+                    takeOver(in: size)
                     let planStart = transform.toPlan(value.startLocation)
-                    dragConsumed = onDragStart?(planStart, toleranceMeters) ?? false
+                    dragConsumed = onDragStart?(planStart, tolerance(transform)) ?? false
                 }
                 if dragConsumed == true {
                     onDragChanged?(transform.toPlan(value.location))
                 } else {
-                    userMoved = true
                     if basePan == nil { basePan = transform.offset }
                     // Pan in view space, honoring the current rotation.
                     let t = value.translation
@@ -139,7 +136,7 @@ struct PlanCanvasView: View {
         let zoom = MagnifyGesture()
             .onChanged { value in
                 cancelElementDrag()
-                userMoved = true
+                takeOver(in: size)
                 if baseScale == nil { baseScale = transform.scale }
                 let newScale = min(max((baseScale ?? 60) * value.magnification, 4), 2000)
                 // Keep the view center fixed while zooming.
@@ -154,6 +151,7 @@ struct PlanCanvasView: View {
         let rotate = RotateGesture()
             .onChanged { value in
                 cancelElementDrag()
+                takeOver(in: size)
                 if baseRotation == nil { baseRotation = transform.rotation }
                 let raw = (baseRotation ?? 0) + CGFloat(value.rotation.radians)
                 // A pinch to zoom always carries a little twist with it. Snap
@@ -177,7 +175,7 @@ struct PlanCanvasView: View {
 
     // MARK: - Grid
 
-    private func drawGrid(context: GraphicsContext, size: CGSize) {
+    private func drawGrid(context: GraphicsContext, size: CGSize, transform: PlanViewTransform) {
         // 1 ft grid, fading out when cells get tiny.
         let step = CGFloat(UnitConstants.metersPerFoot) * transform.scale
         guard step > 8 else { return }
