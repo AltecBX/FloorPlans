@@ -77,11 +77,20 @@ public enum ValidationPrefill {
         // The mesh fit lives on the wall's evidence as the alternate
         // measurement — it was never allowed to replace the primary value,
         // which is exactly why it can be compared here.
+        //
+        // A laser reads from corner to corner of a finished room. The model's
+        // wall runs down its own middle and through both corners, half a
+        // wall longer at each end, so what is compared is the room's side
+        // and the face the scanner saw from in there, never the centerline.
+        let side = room.flatMap { finishedSide(of: wall, in: $0) }
+        let shown = side?.length ?? wall.length
+        let scanned = side.flatMap { wall.scannedFace(facing: $0.inward) }?.length
+            ?? wall.scannedFaces?.map(\.length).max()
         var lengths = CompetingMeasurements(
-            canonical: wall.length,
-            roomPlan: wall.source == .lidarScanned ? (wall.originalLength ?? wall.length) : nil,
-            originalScanned: wall.originalLength,
-            userEdited: wall.source == .edited ? wall.length : nil)
+            canonical: shown,
+            roomPlan: wall.source == .lidarScanned ? (scanned ?? wall.originalLength ?? shown) : nil,
+            originalScanned: wall.originalLength.map { scanned ?? $0 },
+            userEdited: wall.source == .edited ? shown : nil)
         if let alternate = wall.evidence?.alternate {
             lengths.meshFit = alternate.value
             lengths.meshResidual = alternate.residual
@@ -113,6 +122,28 @@ public enum ValidationPrefill {
                 suggestedPhysicalKey: key + "-thickness"))
         }
         return options
+    }
+
+    /// The side of the room a wall stands behind: its length between the
+    /// room's corners, and the way into the room.
+    private static func finishedSide(of wall: Wall, in room: RoomShape) -> (length: Double, inward: Vec2)? {
+        let polygon = GeometryOps.counterClockwise(room.polygon)
+        guard polygon.count >= 3, wall.length > 1e-6 else { return nil }
+        var best: (length: Double, inward: Vec2, shared: Double)? = nil
+        for i in polygon.indices {
+            let a = polygon[i], b = polygon[(i + 1) % polygon.count]
+            let length = a.distance(to: b)
+            guard length > 1e-6 else { continue }
+            let direction = (b - a) / length
+            guard abs(direction.cross(wall.direction)) < 0.1 else { continue }
+            let one = (wall.start - a).dot(direction), two = (wall.end - a).dot(direction)
+            let from = max(0, min(one, two)), to = min(length, max(one, two))
+            guard to > from else { continue }
+            let middle = a + direction * ((from + to) / 2)
+            guard GeometryOps.distanceToSegment(middle, wall.start, wall.end) <= wall.thickness / 2 + 0.10 else { continue }
+            if best == nil || to - from > best!.shared { best = (length, direction.perpendicular, to - from) }
+        }
+        return best.map { ($0.length, $0.inward) }
     }
 
     // MARK: Openings
