@@ -147,7 +147,19 @@ public enum RoomRebuilder {
             let pieces = sides(of: room.polygon, walls: before, own: own)
             var lines: [Line] = []
             var changed = false
-            for piece in pieces {
+
+            /// How far the junction at the far end of a side travelled.
+            func junctionShift(after index: Int) -> Vec2? {
+                let piece = pieces[index]
+                guard let id = piece.wallID, let was = old[id], let now = new[id] else { return nil }
+                let forward = was.direction.dot((piece.b - piece.a).normalized) >= 0
+                let from = forward ? was.end : was.start, to = forward ? now.end : now.start
+                // Only a junction that is at this corner of the room.
+                guard from.distance(to: piece.b) < was.thickness / 2 + reach else { return nil }
+                return to - from
+            }
+
+            for (index, piece) in pieces.enumerated() {
                 let along = (piece.b - piece.a).normalized
                 var line = Line(point: piece.a, direction: along, joint: piece.b)
                 if let id = piece.wallID, let was = old[id] {
@@ -170,6 +182,14 @@ public enum RoomRebuilder {
                         changed = true
                         line = Line(point: middle, direction: along, joint: piece.b)
                     }
+                } else if piece.wallID == nil, piece.a.distance(to: piece.b) < 0.30,
+                          let shift = junctionShift(after: (index + pieces.count - 1) % pieces.count),
+                          abs(shift.cross(along)) > 1e-12 {
+                    // The little return where a thick wall carries on as a
+                    // thinner one: it is where the two meet, and goes with it.
+                    changed = true
+                    line.point = piece.a + shift
+                    line.joint = piece.b + shift
                 }
                 lines.append(line)
             }

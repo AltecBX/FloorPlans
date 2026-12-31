@@ -76,6 +76,46 @@ final class AppBoundaryTests: XCTestCase {
             let _: DoorStyle = opening.resolvedStyle
         }
 
+        // PlanEditorScreen: clear lengths, dragging, fitted openings
+        if let wall = level.walls.first {
+            for side in ClearLength.sides(of: wall.id, in: level) {
+                let _: UUID? = side.roomID
+                let _: String = side.roomName
+                let _: Double = side.length
+            }
+            let _: LevelGeometry? = EditorEngine.setClearLength(
+                in: level, wallID: wall.id, roomID: nil, newLength: 4, strategy: .moveEnd)
+            let _: LevelGeometry = EditorEngine.slideWall(
+                in: level, wallID: wall.id, delta: Vec2(0.1, 0.1), step: UnitConstants.metersPerInch)
+            if let opening = wall.openings.first {
+                let _: WallOpening = EditorEngine.fittedOpening(opening, on: wall)
+            }
+        }
+        let _: LevelGeometry = RoomRebuilder.roomsFromWalls(in: level)
+
+        // PlanSheetSupport / ReportBuilder: drawing sheets
+        let block = PlanTitleBlock(
+            style: .sheet, projectName: "P", address: "A", planTitle: PlanSheet.title(for: .proposed),
+            totalArea: formatter.sheetArea(PlanGenerator.floorArea(of: level, mode: .proposed)),
+            dateText: "", preparedBy: "", contact: "", note: "", clientName: "", license: "",
+            levelName: level.name, sheetNumber: PlanSheet.number(for: .proposed, floor: 0))
+        var sheet = PlanSheetOptions(titleBlock: block)
+        sheet.tradeDetail = true
+        sheet.paper = .letter
+        sheet.scheduleLevels = levels
+        var planOptions = PlanGenerator.Options()
+        planOptions.dimensionDetail = .trade
+        let page = PlanSheet.scene(for: level, options: planOptions, sheet: sheet)
+        let _: Double? = page.sheet?.pageWidth
+        let _: Double = PlanSheet.penWeight
+        let frame = PlanSheet.frame(titleBlock: block, landscape: true)
+        let _: Rect2 = frame.content
+        let _: PlanSheetInfo? = frame.scene.sheet
+        let _: String = PlanSheet.viewNumber(0)
+        let _: Bool = level.hasRenovationWork
+        for paper in PlanPaper.allCases { let _: String = paper.displayName }
+        let _: Data = CSVExporter.fileData("a,b")
+
         // ManualRoomView: centerlines outside the typed clear size
         _ = GeometryOps.insetPolygon([Vec2(0, 0), Vec2(4, 0), Vec2(4, 3), Vec2(0, 3)], by: -0.05715)
 

@@ -81,6 +81,7 @@ struct PlanEditorScreen: View {
                     onDragStart: handleDragStart,
                     onDragChanged: handleDragChanged,
                     onDragEnded: handleDragEnded,
+                    onDragCancelled: handleDragCancelled,
                     showGrid: showGrid)
             } else {
                 ProgressView()
@@ -92,7 +93,7 @@ struct PlanEditorScreen: View {
         .safeAreaInset(edge: .bottom) { bottomPanel }
         .onAppear(perform: load)
         .onDisappear { persist() }
-        .alert("Error", isPresented: .constant(errorMessage != nil)) {
+        .alert("Edit Plan", isPresented: .constant(errorMessage != nil)) {
             Button("OK") { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
@@ -175,6 +176,11 @@ struct PlanEditorScreen: View {
                     showQA = true
                 } label: {
                     Label("Run QA Checks", systemImage: "checkmark.shield")
+                }
+                Button {
+                    rebuildRooms()
+                } label: {
+                    Label("Rebuild Rooms from Walls", systemImage: "square.dashed.inset.filled")
                 }
                 Divider()
                 // Whole-level moves: every wall, room, fixture and note turns
@@ -265,9 +271,18 @@ struct PlanEditorScreen: View {
                 if let wall = level.wall(withID: id) {
                     WallInspector(
                         wall: wall,
+                        sides: ClearLength.sides(of: id, in: level),
                         formatter: formatter,
+                        onSetClearLength: { roomID, newLength, strategy in
+                            applyLength { EditorEngine.setClearLength(
+                                in: $0, wallID: id, roomID: roomID, newLength: newLength, strategy: strategy) }
+                        },
                         onSetLength: { newLength, strategy in
-                            commit { EditorEngine.setWallLength(in: $0, wallID: id, newLength: newLength, strategy: strategy) }
+                            applyLength { current in
+                                let updated = EditorEngine.setWallLength(
+                                    in: current, wallID: id, newLength: newLength, strategy: strategy)
+                                return updated == current ? nil : updated
+                            }
                         },
                         onSetHeight: { height in
                             commit { lvl in
@@ -298,6 +313,7 @@ struct PlanEditorScreen: View {
                             commit { EditorEngine.deleteWall(in: $0, wallID: id) }
                             selection = .none
                         })
+                        .id(id)     // a new wall starts from its own side and numbers
                 }
             case .opening(let wallID, let openingID):
                 if let wall = level.wall(withID: wallID),
@@ -309,7 +325,13 @@ struct PlanEditorScreen: View {
                             ?? DoorSwingInference.swing(for: opening, on: wall, in: level),
                         formatter: formatter,
                         onUpdate: { updated in
+                            let fitted = EditorEngine.fittedOpening(updated, on: wall)
                             commit { EditorEngine.updateOpening(in: $0, wallID: wallID, opening: updated) }
+                            // Say so when a typed size did not fit.
+                            if abs(fitted.width - updated.width) > 0.0005 || abs(fitted.height - updated.height) > 0.0005
+                                || abs(fitted.sillHeight - updated.sillHeight) > 0.0005 {
+                                explain("That size does not fit this wall. It was set to \(formatter.length(fitted.width)) wide by \(formatter.length(fitted.height)) high, the most there is room for.")
+                            }
                         },
                         onStatus: { status in
                             commit { EditorEngine.setOpeningChangeStatus(in: $0, openingID: openingID, status: status) }
@@ -378,7 +400,7 @@ struct PlanEditorScreen: View {
                 }
             case .corner(_, _, let position):
                 HStack {
-                    Label("Corner — drag to move. Connected walls follow.", systemImage: "smallcircle.filled.circle")
+                    Label("Drag the corner to move it. Connected walls follow.", systemImage: "smallcircle.filled.circle")
                         .font(.footnote)
                     Spacer()
                     Text("(\(formatter.length(position.x)), \(formatter.length(position.y)))")
@@ -388,21 +410,19 @@ struct PlanEditorScreen: View {
                 .padding(10)
                 .background(.bar)
             case .none:
-                if tool != .select {
-                    Text(toolHint)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(.bar)
-                }
+                Text(toolHint)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(.bar)
             }
         }
     }
 
     private var toolHint: String {
         switch tool {
-        case .select: return ""
+        case .select: return "Tap a wall, corner or fixture to select it, then drag it to move it."
         case .addWall: return pendingPoint == nil ? "Tap the wall start point." : "Tap the wall end point."
         case .addDoor: return "Tap a wall where the door goes."
         case .addWindow: return "Tap a wall where the window goes."
@@ -468,7 +488,7 @@ struct PlanEditorScreen: View {
                     mergeSourceRoomID = nil
                     selection = .none
                 } else {
-                    errorMessage = "These rooms don't share a wall, so they can't be merged."
+                    errorMessage = "These rooms aren't side by side, so they can't be merged."
                     mergeSourceRoomID = nil
                 }
                 return
@@ -563,17 +583,14 @@ struct PlanEditorScreen: View {
     // MARK: - Drag handling (move corner / wall / fixture)
 
     private func handleDragStart(_ point: Vec2, tolerance: Double) -> Bool {
-        guard tool == .select, let level else { return false }
-        let hit = PlanHitTester.hit(point, level: level, tolerance: tolerance)
-        switch hit {
-        case .corner, .wall, .fixture:
-            selection = hit
-            dragOriginLevel = level
-            dragStartPoint = point
-            return true
-        default:
-            return false
-        }
+        // Only what is already selected moves. At a phone's zoom a finger is
+        // two feet wide on the plan, so "whatever is under it" meant most
+        // attempts to pan moved a wall instead.
+        guard tool == .select, let level,
+              PlanHitTester.isOn(selection, point, level: level, tolerance: tolerance) else { return false }
+        dragOriginLevel = level
+        dragStartPoint = point
+        return true
     }
 
     private func handleDragChanged(_ point: Vec2) {
@@ -581,9 +598,15 @@ struct PlanEditorScreen: View {
         switch selection {
         case .corner(_, _, let position):
             let target = snapEnabled ? snapPoint(position + (point - start), level: origin, excluding: position) : position + (point - start)
-            level = EditorEngine.moveCornerFree(in: origin, from: position, to: target)
+            show(EditorEngine.moveCornerFree(in: origin, from: position, to: target),
+                 from: origin, asked: target.distance(to: position))
         case .wall(let id):
-            level = EditorEngine.translateWall(in: origin, wallID: id, delta: point - start)
+            guard let wall = origin.wall(withID: id) else { return }
+            // Square to itself, in whole inches when snapping: sideways slip
+            // of the finger must not push the rest of the plan about.
+            let inch = UnitConstants.metersPerInch
+            show(EditorEngine.slideWall(in: origin, wallID: id, delta: point - start, step: snapEnabled ? inch : nil),
+                 from: origin, asked: max(0, abs((point - start).dot(wall.direction.perpendicular)) - inch))
         case .fixture(let id):
             if let fixture = origin.fixtures.first(where: { $0.id == id }) {
                 var moved = fixture
@@ -595,11 +618,24 @@ struct PlanEditorScreen: View {
         }
     }
 
-    private func handleDragEnded(_ point: Vec2) {
-        guard dragOriginLevel != nil else { return }
+    /// Shows a drag in progress. An edit the geometry refuses comes back
+    /// unchanged; the wall then stops at the last place it could go instead of
+    /// jumping home.
+    private func show(_ moved: LevelGeometry, from origin: LevelGeometry, asked: Double) {
+        if moved != origin || asked < 0.001 { level = moved }
+    }
+
+    private func handleDragCancelled() {
+        if let origin = dragOriginLevel { level = origin }
         dragOriginLevel = nil
         dragStartPoint = nil
-        if let level {
+    }
+
+    private func handleDragEnded(_ point: Vec2) {
+        guard let origin = dragOriginLevel else { return }
+        dragOriginLevel = nil
+        dragStartPoint = nil
+        if let level, level != origin {
             // Refresh the selected corner position after the move.
             if case .corner(let wallID, let isStart, _) = selection,
                let wall = level.wall(withID: wallID) {
@@ -650,6 +686,40 @@ struct PlanEditorScreen: View {
         guard let current = level else { return }
         let updated = mutate(current)
         commitAbsolute(updated)
+    }
+
+    /// Applies a typed length, or says why it cannot be done.
+    private func applyLength(_ edit: (LevelGeometry) -> LevelGeometry?) {
+        guard let current = level else { return }
+        if let updated = edit(current) {
+            commitAbsolute(updated)
+        } else {
+            explain("The wall can't be that length: a room would close up, or its doors and windows would not fit. Nothing was changed.")
+        }
+    }
+
+    /// Shows a message after an editing sheet has gone: an alert put up while
+    /// the sheet is still closing is dropped, and the edit looks ignored.
+    private func explain(_ message: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { errorMessage = message }
+    }
+
+    /// For plans edited before rooms followed their walls.
+    private func rebuildRooms() {
+        guard let current = level else { return }
+        let rebuilt = RoomRebuilder.roomsFromWalls(in: current)
+        let changed = zip(current.rooms, rebuilt.rooms).filter {
+            abs($0.floorArea - $1.floorArea) > 0.01 * UnitConstants.squareMetersPerSquareFoot
+        }
+        if changed.isEmpty {
+            explain("Every room already matches its walls.")
+        } else {
+            commitAbsolute(rebuilt)
+            let lines = changed.map { was, now in
+                "\(was.name): \(formatter.area(was.floorArea)) is now \(formatter.area(now.floorArea))"
+            }
+            explain(lines.joined(separator: "\n") + "\nUndo puts them back.")
+        }
     }
 
     /// Turns the whole level about the centre of its footprint (radians,
@@ -717,7 +787,10 @@ private struct PositionBox: Identifiable {
 
 private struct WallInspector: View {
     let wall: Wall
+    /// The wall as each room beside it sees it, best match first.
+    let sides: [WallClearSide]
     let formatter: UnitFormatter
+    let onSetClearLength: (UUID?, Double, LengthEditStrategy) -> Void
     let onSetLength: (Double, LengthEditStrategy) -> Void
     let onSetHeight: (Double) -> Void
     let onSetThickness: (Double) -> Void
@@ -730,23 +803,63 @@ private struct WallInspector: View {
     @State private var strategy: LengthEditStrategy = .moveEnd
     @State private var newHeight: Double? = nil
     @State private var newThickness: Double? = nil
+    /// The room the length is read from; the best match until one is picked.
+    @State private var roomID: UUID? = nil
+    /// Reads the wall's own centerline instead.
+    @State private var usesCenterline = false
+
+    private var side: WallClearSide? {
+        if usesCenterline { return nil }
+        return sides.first { $0.roomID == roomID } ?? sides.first
+    }
+    private var shownLength: Double { side?.length ?? wall.length }
+
+    private func readingName(_ side: WallClearSide?) -> String {
+        guard let side else { return "Wall centerline" }
+        return side.roomName.isEmpty ? "Inside, face to face" : "Inside \(side.roomName)"
+    }
 
     var body: some View {
         VStack(spacing: 8) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Button {
-                        newLength = wall.length
+                        roomID = side?.roomID   // an edit must not switch rooms
+                        newLength = shownLength
+                        newHeight = nil
+                        newThickness = nil
                         showLengthEditor = true
                     } label: {
                         HStack(spacing: 4) {
-                            Text(formatter.length(wall.length))
+                            Text(formatter.length(shownLength))
                                 .font(.title3.weight(.semibold).monospacedDigit())
                             Image(systemName: "pencil.circle.fill")
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .accessibilityLabel("Edit wall length")
+                    .accessibilityLabel("Edit wall length, \(readingName(side))")
+                    Menu {
+                        ForEach(sides, id: \.roomID) { option in
+                            Button {
+                                roomID = option.roomID
+                                usesCenterline = false
+                            } label: {
+                                Text("\(readingName(option)): \(formatter.length(option.length))")
+                            }
+                        }
+                        Button {
+                            usesCenterline = true
+                        } label: {
+                            Text("\(readingName(nil)): \(formatter.length(wall.length))")
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(readingName(side))
+                            Image(systemName: "chevron.up.chevron.down")
+                        }
+                        .font(.caption)
+                    }
+                    .accessibilityLabel("Choose where the length is measured")
                     HStack(spacing: 8) {
                         Text("H \(formatter.length(wall.height))")
                         Text("T \(formatter.length(wall.thickness))")
@@ -760,7 +873,7 @@ private struct WallInspector: View {
                                 .foregroundStyle(.orange)
                         }
                         if let original = wall.originalLength {
-                            Text("was \(formatter.length(original))")
+                            Text("wall line was \(formatter.length(original))")
                                 .foregroundStyle(.orange)
                         }
                         Text(wall.source.displayName)
@@ -792,15 +905,21 @@ private struct WallInspector: View {
         .sheet(isPresented: $showLengthEditor) {
             NavigationStack {
                 Form {
-                    Section("Exact Length") {
+                    Section {
                         DimensionField(label: "New length", meters: $newLength,
-                                       formatter: formatter, placeholder: formatter.length(wall.length))
+                                       formatter: formatter, placeholder: formatter.length(shownLength))
                         Picker("Strategy", selection: $strategy) {
                             ForEach(LengthEditStrategy.allCases, id: \.self) {
                                 Text($0.displayName).tag($0)
                             }
                         }
                         .pickerStyle(.inline)
+                    } header: {
+                        Text(readingName(side))
+                    } footer: {
+                        Text(side == nil
+                             ? "From centerline to centerline, half a wall thickness past the finished face at each end."
+                             : "What a tape reads between the finished faces. The room will measure exactly what you type.")
                     }
                     Section("Height & Thickness") {
                         DimensionField(label: "Wall height", meters: $newHeight,
@@ -810,8 +929,12 @@ private struct WallInspector: View {
                     }
                     Section {
                         Button("Apply") {
-                            if let newLength, abs(newLength - wall.length) > 1e-9 {
-                                onSetLength(newLength, strategy)
+                            if let newLength, abs(newLength - shownLength) > 1e-9 {
+                                if let side {
+                                    onSetClearLength(side.roomID, newLength, strategy)
+                                } else {
+                                    onSetLength(newLength, strategy)
+                                }
                             }
                             if let newHeight, abs(newHeight - wall.height) > 1e-9 {
                                 onSetHeight(newHeight)

@@ -31,10 +31,14 @@ struct ReportScreen: View {
                 Toggle("Verification Summary", isOn: $options.includeVerification)
                 Toggle("Disclaimer", isOn: $options.includeDisclaimer)
             }
-            Section("Plan Options") {
-                Toggle("Dimensions on plans", isOn: $options.planDimensions)
+            Section {
+                Toggle("Dimensions and door marks on plans", isOn: $options.planDimensions)
                 Toggle("Furniture on plans", isOn: $options.planFurniture)
-                Toggle("3D dollhouse with each plan", isOn: $options.include3D)
+                Toggle("3D page after each plan", isOn: $options.include3D)
+            } header: {
+                Text("Plan Options")
+            } footer: {
+                Text("Each plan prints as a drawing sheet at an architectural scale. Print at 100% to measure from it.")
             }
             Section {
                 Button {
@@ -86,7 +90,7 @@ struct ReportScreen: View {
         generating = true
         do {
             let snapshot = try ProjectStore.shared.activeSnapshot(for: project, context: context)
-            let safeName = project.name.replacingOccurrences(of: "/", with: "-")
+            let safeName = PlanSheetSupport.fileName(project.name)
             let url = ProjectStore.shared.exportsDir(project.id)
                 .appendingPathComponent("\(safeName) Report.pdf")
             _ = try ReportBuilder.generate(

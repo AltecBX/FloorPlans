@@ -74,9 +74,21 @@ struct PlanPenStyle {
     /// are read, not measured along a line.
     static func staysUpright(_ pen: PlanPen) -> Bool {
         switch pen {
-        case .roomLabel, .areaLabel, .annotation, .finding, .photoMarker: return true
+        case .roomLabel, .areaLabel, .annotation, .finding, .photoMarker, .tag: return true
         default: return false
         }
+    }
+
+    /// The angle text is drawn at. A label the generator laid along a narrow
+    /// room keeps that direction: its lines are stacked for it, and forcing it
+    /// upright prints the name and the size over each other and both across
+    /// the walls. Whatever the angle, text is never left upside down.
+    static func textAngle(for pen: PlanPen, planRotation: Double, onScreen angle: CGFloat) -> CGFloat {
+        if staysUpright(pen), abs(planRotation) < 0.001 { return 0 }
+        var a = angle
+        while a > .pi / 2 + 0.01 { a -= .pi }
+        while a < -.pi / 2 - 0.01 { a += .pi }
+        return a
     }
 
     static func style(for pen: PlanPen, dark: Bool) -> PlanPenStyle {
@@ -103,6 +115,9 @@ struct PlanPenStyle {
         case .wallUncertain: return .init(color: .systemOrange, width: 2.2, dash: [6, 4])
         case .finding: return .init(color: .systemOrange, width: 1.0, dash: [4, 3])
         case .photoMarker: return .init(color: .systemBlue, width: 1.1, dash: nil)
+        case .tag: return .init(color: ink, width: 0.9, dash: nil)
+        case .sheetTitle: return .init(color: ink, width: 1, dash: nil)
+        case .sheetFrame: return .init(color: mid, width: 0.7, dash: nil)
         }
     }
 
@@ -116,9 +131,12 @@ struct PlanPenStyle {
             // On a dark sheet the same hues read as a wash over the background
             // rather than as paper colour.
             return dark ? color.withAlphaComponent(0.22) : color
+        case .paper: return dark ? .black : .white
         case .none: return nil
         }
     }
+
+    static func isBold(_ pen: PlanPen) -> Bool { pen == .roomLabel || pen == .sheetTitle }
 }
 
 // MARK: - SwiftUI Canvas renderer
@@ -136,8 +154,12 @@ enum PlanSceneRenderer {
     ) {
         for layer in scene.layers {
             if let visibleLayers, !visibleLayers.contains(layer.kind) { continue }
-            for primitive in layer.primitives {
-                drawPrimitive(primitive, in: context, transform: transform, dark: dark)
+            // On a turned plan the lines of a room label still stack down the
+            // screen, not down the plan.
+            let stacks = layer.kind == .labels && abs(transform.rotation) > 0.001
+                ? labelStacks(layer.primitives) : [:]
+            for (index, primitive) in layer.primitives.enumerated() {
+                drawPrimitive(primitive, in: context, transform: transform, dark: dark, stack: stacks[index])
             }
         }
         for primitive in overlay {
@@ -145,12 +167,49 @@ enum PlanSceneRenderer {
         }
     }
 
+    /// Where a label line sits relative to the middle of its label.
+    private struct LabelStack {
+        var center: Vec2
+        var rise: Double
+    }
+
+    /// Groups the horizontal lines of each room label: a name, its second
+    /// line when it wraps, then the size lines under it.
+    private static func labelStacks(_ primitives: [PlanPrimitive]) -> [Int: LabelStack] {
+        var result: [Int: LabelStack] = [:]
+        var run: [(index: Int, at: Vec2, pen: PlanPen)] = []
+        func close() {
+            if let first = run.first, let last = run.last {
+                let center = first.at.midpoint(last.at)
+                for line in run { result[line.index] = LabelStack(center: center, rise: line.at.y - center.y) }
+            }
+            run = []
+        }
+        for (index, primitive) in primitives.enumerated() {
+            guard case .text(_, let position, let height, let rotation, _, let pen) = primitive,
+                  pen == .roomLabel || pen == .areaLabel, abs(rotation) < 0.001 else {
+                close()
+                continue
+            }
+            if let last = run.last {
+                let continues = abs(last.at.x - position.x) < 0.001
+                    && last.at.y > position.y && last.at.y - position.y < height * 3
+                    && !(pen == .roomLabel && last.pen == .areaLabel)
+                if !continues { close() }
+            }
+            run.append((index, position, pen))
+        }
+        close()
+        return result
+    }
+
     private static func drawPrimitive(
         _ primitive: PlanPrimitive,
         in context: GraphicsContext,
         transform: PlanViewTransform,
         dark: Bool,
-        isOverlay: Bool = false
+        isOverlay: Bool = false,
+        stack: LabelStack? = nil
     ) {
         func stroked(_ path: Path, _ pen: PlanPen) {
             var style = PlanPenStyle.style(for: pen, dark: dark)
@@ -217,14 +276,17 @@ enum PlanSceneRenderer {
             let style = PlanPenStyle.style(for: pen, dark: dark)
             let fontSize = max(4, CGFloat(height) * transform.scale)
             guard fontSize < 400 else { return }
-            let viewPoint = transform.toView(position)
+            var viewPoint = transform.toView(position)
+            if let stack {
+                viewPoint = transform.toView(stack.center)
+                viewPoint.y -= CGFloat(stack.rise) * transform.scale
+            }
             // Room names and their sizes stay upright however the plan is
             // turned; only dimension text lies along its own line, which is
             // the drafting convention.
-            let screenAngle = PlanPenStyle.staysUpright(pen)
-                ? 0
-                : transform.viewAngle(forPlanAngle: rotation)
-            let weight: Font.Weight = pen == .roomLabel ? .semibold : .regular
+            let screenAngle = PlanPenStyle.textAngle(
+                for: pen, planRotation: rotation, onScreen: transform.viewAngle(forPlanAngle: rotation))
+            let weight: Font.Weight = PlanPenStyle.isBold(pen) ? .semibold : .regular
             let text = Text(string)
                 .font(.system(size: fontSize, weight: weight))
                 .foregroundColor(Color(style.color))
@@ -261,14 +323,25 @@ enum PlanSceneRenderer {
 
 enum PlanImageRenderer {
 
+    /// Page size of a composed sheet, in points; nil for a plain plan.
+    static func pageSize(of scene: PlanScene) -> CGSize? {
+        scene.sheet.map { CGSize(width: CGFloat($0.pageWidth), height: CGFloat($0.pageHeight)) }
+    }
+
     /// Renders the scene to a UIImage (always print style: dark on white).
+    /// A sheet comes out at 300 dots to the inch, so a print of the picture is
+    /// as sharp as the PDF — up to 5100 pixels, which is tabloid.
     static func image(for scene: PlanScene, maxDimension: CGFloat = 2400, transparent: Bool = false) -> UIImage {
         let bounds = scene.bounds
         let aspect = bounds.isNull || bounds.height < 0.01
             ? 1 : CGFloat(bounds.width / bounds.height)
-        let size: CGSize = aspect >= 1
+        var size: CGSize = aspect >= 1
             ? CGSize(width: maxDimension, height: maxDimension / aspect)
             : CGSize(width: maxDimension * aspect, height: maxDimension)
+        if let page = pageSize(of: scene) {
+            let dots = min(300 / 72, 5100 / max(page.width, page.height))
+            size = CGSize(width: (page.width * dots).rounded(), height: (page.height * dots).rounded())
+        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = !transparent
@@ -286,10 +359,18 @@ enum PlanImageRenderer {
     /// Draws the scene into a CGContext rect (used by the PDF builder).
     /// UIKit coordinate space (origin top-left, +y down) is assumed.
     static func draw(_ scene: PlanScene, in cg: CGContext, rect: CGRect, visibleLayers: Set<PlanLayerKind>? = nil) {
+        // A sheet is the page: it fills its rectangle edge to edge, or the
+        // scale printed on it would be a few percent wrong.
+        let isSheet = scene.sheet != nil
         var transform = PlanViewTransform.fitting(
             bounds: scene.bounds,
             in: rect.size,
-            padding: min(rect.width, rect.height) * 0.03)
+            padding: isSheet ? 0 : min(rect.width, rect.height) * 0.03)
+        // Pen weights are screen points; on a sheet they are paper points.
+        var weight: CGFloat = 1
+        if let page = pageSize(of: scene), page.width > 0 {
+            weight = rect.width / page.width * CGFloat(PlanSheet.penWeight)
+        }
         transform.offset.x += rect.minX
         transform.offset.y += rect.minY
         transform.viewCenter = CGPoint(x: rect.midX, y: rect.midY)
@@ -297,20 +378,22 @@ enum PlanImageRenderer {
         for layer in scene.layers {
             if let visibleLayers, !visibleLayers.contains(layer.kind) { continue }
             for primitive in layer.primitives {
-                drawPrimitive(primitive, cg: cg, transform: transform)
+                drawPrimitive(primitive, cg: cg, transform: transform, weight: weight)
             }
         }
     }
 
-    private static func drawPrimitive(_ primitive: PlanPrimitive, cg: CGContext, transform: PlanViewTransform) {
+    private static func drawPrimitive(
+        _ primitive: PlanPrimitive, cg: CGContext, transform: PlanViewTransform, weight: CGFloat
+    ) {
         func apply(_ pen: PlanPen) {
             let style = PlanPenStyle.style(for: pen, dark: false)
             cg.setStrokeColor(style.color.cgColor)
-            cg.setLineWidth(style.width)
+            cg.setLineWidth(style.width * weight)
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
             if let dash = style.dash {
-                cg.setLineDash(phase: 0, lengths: dash)
+                cg.setLineDash(phase: 0, lengths: dash.map { $0 * weight })
             } else {
                 cg.setLineDash(phase: 0, lengths: [])
             }
@@ -379,17 +462,26 @@ enum PlanImageRenderer {
             guard !string.isEmpty else { return }
             let style = PlanPenStyle.style(for: pen, dark: false)
             let fontSize = max(2, CGFloat(height) * transform.scale)
-            let font = UIFont.systemFont(ofSize: fontSize, weight: pen == .roomLabel ? .semibold : .regular)
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: style.color,
-            ]
-            let attributed = NSAttributedString(string: string, attributes: attributes)
-            let textSize = attributed.size()
+            let fontWeight: UIFont.Weight = PlanPenStyle.isBold(pen) ? .semibold : .regular
+            func attributedText(_ size: CGFloat) -> NSAttributedString {
+                NSAttributedString(string: string, attributes: [
+                    .font: UIFont.systemFont(ofSize: size, weight: fontWeight),
+                    .foregroundColor: style.color,
+                ])
+            }
+            var attributed = attributedText(fontSize)
+            var textSize = attributed.size()
+            // The layout was measured in Helvetica. Where the system font runs
+            // wider, bring it back to the space it was given rather than let it
+            // touch a wall or the next cell.
+            let allowed = CGFloat(PlanTextMetrics.width(string, height: height)) * transform.scale * 1.03
+            if textSize.width > allowed, allowed > 0 {
+                attributed = attributedText(fontSize * max(0.85, allowed / textSize.width))
+                textSize = attributed.size()
+            }
             let viewPoint = transform.toView(position)
-            let screenAngle = PlanPenStyle.staysUpright(pen)
-                ? 0
-                : transform.viewAngle(forPlanAngle: rotation)
+            let screenAngle = PlanPenStyle.textAngle(
+                for: pen, planRotation: rotation, onScreen: transform.viewAngle(forPlanAngle: rotation))
 
             cg.saveGState()
             cg.translateBy(x: viewPoint.x, y: viewPoint.y)
@@ -422,6 +514,25 @@ enum PlanHit: Equatable {
 }
 
 enum PlanHitTester {
+    /// Whether a finger at `point` is on the element already selected — the
+    /// only one a drag may move.
+    static func isOn(_ selection: PlanHit, _ point: Vec2, level: LevelGeometry, tolerance: Double) -> Bool {
+        switch selection {
+        case .corner(_, _, let position):
+            return position.distance(to: point) <= tolerance
+        case .wall(let id):
+            guard let wall = level.wall(withID: id) else { return false }
+            return GeometryOps.distanceToSegment(point, wall.start, wall.end) <= max(tolerance, wall.thickness / 2)
+        case .fixture(let id):
+            guard let fixture = level.fixtures.first(where: { $0.id == id }) else { return false }
+            return GeometryOps.polygonContains(fixture.corners, point)
+                || GeometryOps.distanceToPolygonBoundary(fixture.corners, point) <= tolerance / 2
+        case .opening, .annotation, .room, .none:
+            return false
+        }
+    }
+
+
     /// Finds what's under a plan-space point. `tolerance` in meters (derive
     /// from tap radius / current zoom so touch targets stay finger-sized).
     static func hit(_ point: Vec2, level: LevelGeometry, tolerance: Double) -> PlanHit {

@@ -296,3 +296,44 @@ final class RoomRebuilderTests: XCTestCase {
                                              height: 1.2, sillHeight: 0.9))
     }
 }
+
+extension RoomRebuilderTests {
+    /// Following each wall and reading the rooms afresh off the walls are two
+    /// independent routes to the same floor plan. A few hundred random edits
+    /// have to end in the same place by both.
+    func testFollowingAndRebuildingAgreeAfterManyEdits() {
+        struct Dice: RandomNumberGenerator {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                return state ^ (state >> 31)
+            }
+        }
+        for seed in 0..<40 {
+            var dice = Dice(state: UInt64(seed) &* 7919 &+ 13)
+            var level = SampleFixtures.apartment()
+            for i in level.walls.indices { level.walls[i].thicknessSource = .measured }
+            level = RoomRebuilder.roomsFromWalls(in: level)
+            for step in 0..<8 {
+                let wall = level.walls[Int.random(in: 0..<level.walls.count, using: &dice)]
+                switch Int.random(in: 0..<3, using: &dice) {
+                case 0:
+                    level = EditorEngine.slideWall(in: level, wallID: wall.id, delta: Vec2(
+                        Double.random(in: -1...1, using: &dice), Double.random(in: -1...1, using: &dice)))
+                case 1:
+                    level = EditorEngine.setWallThickness(
+                        in: level, wallID: wall.id, thickness: Double.random(in: 0.08...0.3, using: &dice))
+                default:
+                    level = EditorEngine.setClearLength(
+                        in: level, wallID: wall.id, roomID: nil, newLength: Double.random(in: 0.8...6, using: &dice),
+                        strategy: .moveEnd) ?? level
+                }
+                let fresh = RoomRebuilder.roomsFromWalls(in: level)
+                for (followed, read) in zip(level.rooms, fresh.rooms) {
+                    XCTAssertEqual(followed.floorArea, read.floorArea, accuracy: 0.02, "seed \(seed) step \(step) \(followed.name)")
+                    XCTAssertTrue(RoomRebuilder.isSound(followed.polygon))
+                }
+            }
+        }
+    }
+}

@@ -128,6 +128,34 @@ public enum PlanSheet {
         }
     }
 
+    // MARK: Numbering
+
+    /// "A2.1": the plan, then the floor, counting up from the lowest. The same
+    /// drawing has the same number in a report and exported on its own.
+    public static func number(for mode: PlanRenderMode, floor index: Int) -> String {
+        let series: Int
+        switch mode {
+        case .existing: series = 1
+        case .demolition: series = 2
+        case .proposed: series = 3
+        case .overlay: series = 4
+        }
+        return "A\(series).\(index + 1)"
+    }
+
+    /// Number for the `index`th 3D view of a set.
+    public static func viewNumber(_ index: Int) -> String { "A9.\(index + 1)" }
+
+    /// The name a sheet carries in its title block.
+    public static func title(for mode: PlanRenderMode) -> String {
+        switch mode {
+        case .existing: return "Existing Conditions"
+        case .demolition: return "Demolition Plan"
+        case .proposed: return "Proposed Plan"
+        case .overlay: return "Existing and Proposed"
+        }
+    }
+
     // MARK: Composing
 
     /// The plan of one level on a page, at the largest scale on the rule that
