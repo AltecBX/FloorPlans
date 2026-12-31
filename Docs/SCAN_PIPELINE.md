@@ -344,6 +344,26 @@ client and a trade both recognise.
   nothing else — no "excluded areas" line, because FieldPlan implements no
   standard that would decide what to exclude.
 
+## What a wall keeps from the scan (build 18)
+
+RoomPlan reports wall faces; the plan draws walls with a middle and a
+thickness. `Wall.scannedFaces` keeps each face exactly as captured beside the
+wall it became. Room sizes, wall heights and areas are read from the faces;
+a tape or laser check is compared with the finished face, never with the
+centerline.
+
+A capture of several rooms is split by its walls (`RoomSplitting`): one long
+wall can bound several rooms, thick walls and jogs keep their shape, and a
+closet standing inside a room becomes a hole in that room's floor
+(`RoomShape.holes`). A later visit is placed by `ScanMerging`. Floor that the
+rooms do not account for, rooms that overlap and walls that do not close are
+saved as `LevelGeometry.scanWarnings` and shown in Job Check until dismissed.
+Nothing is averaged, and nothing is changed to make the numbers agree.
+
+`ScanLayoutTests` generates layouts whose true size is known and checks what
+comes out. That proves the geometry, not the sensor: only a tape on site can
+say how accurate the LiDAR was.
+
 ## Snapshot files and migration
 
 - `PlanSnapshot.schemaVersion` (nil = 1, current = 2). Version 2 means

@@ -1,10 +1,9 @@
 # Jerry FieldPlans
 
 A private, offline-first iPhone app for renovation contractors: walk a
-property, scan rooms with LiDAR, get an auto-labeled plan with room
-dimensions, correct anything, photograph and measure everything, mark up the
-proposed renovation, and leave with a client-ready PDF (2D plan + 3D
-dollhouse on the same page), quantity takeoff and CAD-compatible exports.
+property, scan rooms with LiDAR, get a labeled plan with dimensions, check
+that nothing was missed before leaving, mark up the renovation, price it from
+the plan's own quantities, and hand the client a proposal to sign.
 
 Built with Swift, SwiftUI, RoomPlan, ARKit, SceneKit, SwiftData, PDFKit and
 QuickLook. No accounts, no cloud, no analytics — everything stays on the
@@ -12,6 +11,19 @@ device (see [Privacy](#privacy)).
 
 Highlights inspired by professional scanning workflows:
 
+- **Estimate** — pick the job type and the usual work is ticked in the right
+  rooms, with quantities read off the plan. Prices are typed once into a
+  price book. None are built in: a missing price is asked for, never guessed.
+- **Shopping list and proposal** — gallons, sheets, boxes and dumpster size,
+  each with its working; and a PDF with scope, price, payments, signature
+  lines and the drawing sheets.
+- **Job Check** — what is still missing before you leave the property, and
+  what on the plan may fail an inspection.
+- **Wall Views** — every wall drawn straight on, for tile and cabinets.
+- **Drawing sheets** — true scale with a title block, dimension strings, door
+  and window marks and demolition notes.
+- **Backup** — one file with every project (Settings), and Recently Deleted
+  for 30 days. There is no cloud copy, so the backup is the only copy.
 - **Automatic room labels** — scanned rooms name themselves (RoomPlan's room
   detection plus fixture inference: a tub means Bathroom, a bed means
   Bedroom), with numbering for duplicates. Type a name only when you want to.
@@ -59,9 +71,8 @@ If the project was **downloaded as a ZIP** rather than cloned, nothing can be
 saved back to GitHub from it, so an icon added by hand disappears with the
 next download. Either clone the repository once, or upload the picture named
 exactly `AppIcon.png` straight into
-`FieldPlan/Assets.xcassets/AppIcon.appiconset/` on github.com. The catalog
-currently holds a plain blue placeholder so the project always builds; the
-uploaded file replaces it.
+`FieldPlan/Assets.xcassets/AppIcon.appiconset/` on github.com. The uploaded file
+replaces the current icon.
 
 The simulator runs everything except live scanning (RoomPlan requires real
 LiDAR hardware); use **Settings → Load SAMPLE Project** to exercise plans,
@@ -75,6 +86,8 @@ editing, takeoff, reports and exports without a device or a property.
 | `JerryFieldPlans.xcodeproj` | Xcode project (synchronized folders — files added to `FieldPlan/` are picked up automatically) |
 | `Packages/FieldPlanCore/` | Platform-independent engine: geometry, wall graph, units, editing, QA, takeoff, plan generation, exports |
 | `Docs/` | Architecture and device-testing notes |
+| `Scripts/take-screenshots.sh` | Opens every screen on the sample project in a simulator and saves a picture of each |
+| `.github/workflows/ios.yml` | Builds the app, runs the tests and takes those pictures on every push |
 | `BUILD_STATUS.md` | Current implementation status per phase |
 
 ## The core package
@@ -84,7 +97,8 @@ Every measurement-critical calculation lives in `FieldPlanCore`, which has
 
 ```sh
 cd Packages/FieldPlanCore
-swift test        # 306 unit tests: parser, geometry, wall graph, QA, takeoff, exports,
+swift test        # 443 unit tests: parser, geometry, wall graph, QA, takeoff, exports,
+                  # estimate, materials, job check, wall views, drawing sheets, scan layouts,
                   # scan quality, coverage, evidence, missing-space detection, accuracy stats,
                   # room checkpoints and recovery, world-map policy, preflight, storage,
                   # validation dataset and analysis, the field bundle

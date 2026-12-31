@@ -113,6 +113,25 @@ by finish, fixtures at `FixtureMounting` heights — each tagged with a
 (`ThreeDSnapshot`) and `OBJExporter` all draw that one model; the app only
 decides what each material looks like.
 
+## From plan to price
+
+One definition of quantity serves every screen. `RoomFaces` reads each room
+side by side: which wall is behind it, its height there, what is cut out of
+it, and what stands in front of it. `RoomCalculations`, `Takeoff`,
+`WorkQuantities` and `WallElevation` are all sums over those faces, so the
+estimate, the shopping list, the takeoff and the wall views cannot disagree.
+`ConstructionPhase` says whether a face is counted as it stands today or as
+it will be when the work is done.
+
+`WorkCatalog` lists the work; `WorkQuantities` turns a kind of work and a
+room into a quantity and a sentence explaining it; `Estimator` applies the
+owner's `PriceBook` and the job's `EstimateDocument`. The app ships no
+prices. A blank price is reported as missing and never counted as zero.
+Money is rounded to the cent per line, so the lines add up to the total.
+
+An estimate is saved as `estimate.json` in the project folder and travels in
+backups and packages. The price book is one file for the whole app.
+
 ## Persistence & migration
 
 - SwiftData models are registered under `FieldPlanSchemaV1`
