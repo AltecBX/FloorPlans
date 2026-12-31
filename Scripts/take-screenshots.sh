@@ -1,8 +1,11 @@
 #!/bin/bash
 # Builds the app for the iPhone simulator, opens each screen on the sample
 # project and saves a picture of it. Used by .github/workflows/ios.yml.
+#   Scripts/take-screenshots.sh [folder] [part]
+# Part 1 is the money half with the PDFs, part 2 the drawings; both by default.
 set -euo pipefail
 OUT=${1:-screenshots}
+PART=${2:-all}
 mkdir -p "$OUT"
 SCHEME=$(xcodebuild -list -json -project JerryFieldPlans.xcodeproj | python3 -c 'import json,sys; s=json.load(sys.stdin)["project"]["schemes"]; print(next(x for x in s if "Core" not in x))')
 xcodebuild build -project JerryFieldPlans.xcodeproj -scheme "$SCHEME" -configuration Debug \
@@ -33,19 +36,27 @@ shoot() { # name screen seconds [appearance]
   local running; running=$(xcrun simctl spawn "$DEVICE" launchctl list || true)
   [[ "$running" == *"$ID"* ]] || echo "CRASHED: $1" >> "$OUT/problems.txt"
 }
-shoot projects projects 4
-shoot project project 5
-shoot estimate-start estimate 4
+if [ "$PART" != 2 ]; then
+  shoot projects projects 4
+  shoot project project 5
+  shoot estimate-start estimate 4
+  export PRICED=1
+  shoot project-priced project 9
+  DATA=$(xcrun simctl get_app_container "$DEVICE" "$ID" data)
+  cp "$DATA/Documents/"*.pdf "$OUT/" 2>/dev/null || echo "NO PDF" >> "$OUT/problems.txt"
+  for s in estimate shopping proposal check report export versions takeoff scan prices settings backup; do
+    shoot "$s" "$s" 9
+  done
+  shoot project-dark project 9 dark
+fi
 export PRICED=1
-shoot project-priced project 9
-DATA=$(xcrun simctl get_app_container "$DEVICE" "$ID" data)
-cp "$DATA/Documents/"*.pdf "$OUT/" 2>/dev/null || echo "NO PDF" >> "$OUT/problems.txt"
-shoot lab lab 25
-cp "$(xcrun simctl get_app_container "$DEVICE" "$ID" data)/Documents/"lab-*.png "$OUT/" 2>/dev/null || true
-for s in estimate shopping proposal check plan 3d report export versions takeoff levels scan accuracy validation prices measurements walls room settings; do
-  shoot "$s" "$s" 9
-done
-shoot project-dark project 9 dark
-shoot 3d-dark 3d 10 dark
+if [ "$PART" != 1 ]; then
+  shoot lab lab 25
+  cp "$(xcrun simctl get_app_container "$DEVICE" "$ID" data)/Documents/"lab-*.png "$OUT/" 2>/dev/null || true
+  for s in plan editor 3d levels accuracy validation measurements walls room; do
+    shoot "$s" "$s" 9
+  done
+  shoot 3d-dark 3d 10 dark
+fi
 cat "$OUT/problems.txt" 2>/dev/null || echo "No crashes."
 find ~/Library/Logs/DiagnosticReports -name '*.ips' -exec cp {} "$OUT/" \; 2>/dev/null || true

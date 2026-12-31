@@ -44,9 +44,10 @@ struct ScreenshotRoot: View {
         case "levels": LevelsManagerView(project: project)
         case "accuracy": AccuracyScreen(project: project)
         case "validation": ValidationScreen(project: project)
-        case "walls", "room": RoomChild(project: project, screen: screen)
+        case "walls", "room", "editor": RoomChild(project: project, screen: screen)
         case "prices": PriceBookView()
         case "settings": SettingsScreen()
+        case "backup": BackupScreen()
         case "shopping", "proposal": EstimateChild(project: project, screen: screen)
         default: ProjectDetailView(project: project)
         }
@@ -137,6 +138,8 @@ private struct RoomChild: View {
            let level = snapshot.levels.first, let room = level.rooms.first(where: { $0.type == .bathroom }) {
             if screen == "walls" {
                 WallViewsScreen(room: room, level: level, projectName: project.name)
+            } else if screen == "editor" {
+                PlanEditorScreen(project: project, snapshotID: snapshot.id, levelID: level.id)
             } else {
                 RoomDetailView(project: project, snapshotID: snapshot.id, levelID: level.id, roomID: room.id)
             }

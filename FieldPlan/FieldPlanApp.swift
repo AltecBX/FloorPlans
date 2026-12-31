@@ -122,6 +122,7 @@ struct FieldPlanApp: App {
             #if DEBUG
             if let screen = ScreenshotMode.screen, screen != "projects" {
                 ScreenshotRoot(screen: screen)
+                    .environmentObject(PackageImporter())
             } else {
                 RootView(databaseCondition: condition)
             }
