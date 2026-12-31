@@ -44,19 +44,19 @@ public enum EditorEngine {
         to: Vec2,
         tolerance: Double = 0.08
     ) -> LevelGeometry {
-        var result = level
-        var touched: Set<UUID> = []
-        for i in result.walls.indices {
-            if result.walls[i].start.distance(to: from) <= tolerance {
-                result.walls[i] = adjustingEndpoint(result.walls[i], newStart: to, newEnd: nil)
-                touched.insert(result.walls[i].id)
+        var walls = level.walls
+        var placed: Set<WallEnd> = []
+        for i in walls.indices {
+            if walls[i].start.distance(to: from) <= tolerance {
+                walls[i].start = to
+                placed.insert(WallEnd(wall: i, atStart: true))
             }
-            if result.walls[i].end.distance(to: from) <= tolerance {
-                result.walls[i] = adjustingEndpoint(result.walls[i], newStart: nil, newEnd: to)
-                touched.insert(result.walls[i].id)
+            if walls[i].end.distance(to: from) <= tolerance {
+                walls[i].end = to
+                placed.insert(WallEnd(wall: i, atStart: false))
             }
         }
-        return rebuildRooms(in: result, touchedWallIDs: touched)
+        return settled(level, walls: walls, placed: placed) ?? level
     }
 
     /// Angle-preserving corner move (spec §17 "preserve adjacent wall
@@ -89,6 +89,24 @@ public enum EditorEngine {
             seeds: [(wall.start, delta), (wall.end, delta)],
             tolerance: tolerance
         )
+    }
+
+    /// Slides a wall square to itself — the way a finger drag moves one. A
+    /// drag always carries some sideways slip; letting that through would push
+    /// every wall connected to this one along with it and quietly resize rooms
+    /// at the far end of the plan.
+    public static func slideWall(
+        in level: LevelGeometry,
+        wallID: UUID,
+        delta: Vec2,
+        step: Double? = nil,
+        tolerance: Double = 0.08
+    ) -> LevelGeometry {
+        guard let wall = level.wall(withID: wallID), wall.length > 1e-9 else { return level }
+        let normal = wall.direction.perpendicular
+        var distance = delta.dot(normal)
+        if let step, step > 0 { distance = (distance / step).rounded() * step }
+        return translateWall(in: level, wallID: wallID, delta: normal * distance, tolerance: tolerance)
     }
 
     /// Shared constraint propagation. Each seed is (corner position, delta).
@@ -137,26 +155,124 @@ public enum EditorEngine {
         }
 
         // Apply all corner moves against the ORIGINAL geometry.
-        var result = level
-        var touched: Set<UUID> = []
-        for i in result.walls.indices {
+        var walls = level.walls
+        for i in walls.indices {
             let original = level.walls[i]
-            var newStart: Vec2? = nil
-            var newEnd: Vec2? = nil
             for (_, move) in cornerDelta {
                 if original.start.distance(to: move.position) <= tolerance {
-                    newStart = original.start + move.delta
+                    walls[i].start = original.start + move.delta
                 }
                 if original.end.distance(to: move.position) <= tolerance {
-                    newEnd = original.end + move.delta
+                    walls[i].end = original.end + move.delta
                 }
             }
-            if newStart != nil || newEnd != nil {
-                result.walls[i] = adjustingEndpoint(original, newStart: newStart, newEnd: newEnd)
-                touched.insert(original.id)
-            }
         }
-        return rebuildRooms(in: result, touchedWallIDs: touched)
+        return settled(level, walls: walls) ?? level
+    }
+
+    // MARK: - Settling an edit
+
+    /// Turns moved walls into a finished plan: partitions that ended against a
+    /// moved wall still end against it, openings stay where they physically
+    /// are, rooms follow their walls, and a dimension drawn between corners
+    /// goes with the corners.
+    ///
+    /// Nil when the edit would turn a room inside out or leave a wall too
+    /// short for its doors and windows. Refusing is better than a plan that
+    /// looks edited and is wrong.
+    /// `placed` lists ends that were put somewhere by hand and must stay there.
+    static func settled(
+        _ level: LevelGeometry, walls moved: [Wall], placed: Set<WallEnd> = []
+    ) -> LevelGeometry? {
+        guard moved.map(\.id) == level.walls.map(\.id) else { return nil }
+        var walls = moved
+        for i in walls.indices {
+            let before = level.walls[i]
+            for atStart in [true, false] where !placed.contains(WallEnd(wall: i, atStart: atStart)) {
+                guard let tip = carriedEnd(of: i, atStart: atStart, before: level.walls, after: moved) else { continue }
+                if atStart { walls[i].start = tip } else { walls[i].end = tip }
+            }
+            guard walls[i].start != before.start || walls[i].end != before.end else { continue }
+            // Pushed back past its own far end.
+            if before.length > 0.05, walls[i].length < 0.02 || walls[i].direction.dot(before.direction) < -0.9 { return nil }
+            guard let settled = keepingOpenings(of: before, start: walls[i].start, end: walls[i].end) else { return nil }
+            walls[i].openings = settled
+        }
+        guard let rooms = RoomRebuilder.following(level.rooms, before: level.walls, after: walls) else { return nil }
+
+        var result = level
+        result.walls = walls
+        result.rooms = rooms
+        for i in result.annotations.indices {
+            result.annotations[i].pointA = result.annotations[i].pointA.map { carried($0, before: level.walls, after: walls) }
+            result.annotations[i].pointB = result.annotations[i].pointB.map { carried($0, before: level.walls, after: walls) }
+        }
+        return result
+    }
+
+    struct WallEnd: Hashable {
+        var wall: Int
+        var atStart: Bool
+    }
+
+    /// The wall that a wall's end stops against, when that is the middle of
+    /// another wall rather than a shared corner, and how far short of its
+    /// centerline the end was drawn.
+    private static func abutment(of index: Int, atStart: Bool, in walls: [Wall]) -> (wall: Int, gap: Double)? {
+        let wall = walls[index]
+        guard wall.length > 1e-6 else { return nil }
+        let tip = atStart ? wall.start : wall.end
+        let outward = wall.direction * (atStart ? -1 : 1)
+        var best: (wall: Int, gap: Double)? = nil
+        for j in walls.indices where j != index {
+            let other = walls[j]
+            guard abs(other.direction.cross(outward)) > 0.17,
+                  let meeting = GeometryOps.lineIntersection(tip, tip + outward, other.start, other.end) else { continue }
+            let gap = (meeting - tip).dot(outward)
+            guard abs(gap) <= other.thickness / 2 + RoomRebuilder.reach else { continue }
+            let along = (meeting - other.start).dot(other.direction)
+            guard along > 0.08, along < other.length - 0.08 else { continue }
+            if best == nil || abs(gap) < abs(best!.gap) { best = (j, gap) }
+        }
+        return best
+    }
+
+    /// Where a partition's end lands after the wall it runs into has moved. A
+    /// shared corner needs none of this: it was moved with the corner.
+    private static func carriedEnd(of index: Int, atStart: Bool, before: [Wall], after: [Wall]) -> Vec2? {
+        guard let rest = abutment(of: index, atStart: atStart, in: before), after[index].length > 1e-6 else { return nil }
+        let was = before[index], now = after[index]
+        let other = before[rest.wall], otherNow = after[rest.wall]
+        guard was.start != now.start || was.end != now.end
+                || other.start != otherNow.start || other.end != otherNow.end,
+              let meeting = GeometryOps.lineIntersection(now.start, now.end, otherNow.start, otherNow.end)
+        else { return nil }
+        return meeting - now.direction * (atStart ? -rest.gap : rest.gap)
+    }
+
+    /// Moves one end of a wall along its own axis. An end that stops against
+    /// another wall takes that wall with it — making a partition longer means
+    /// the wall it runs into is further away, not that it pokes through.
+    private static func moveEnd(
+        of wallID: UUID, atStart: Bool, by distance: Double, in level: LevelGeometry, tolerance: Double
+    ) -> LevelGeometry {
+        guard let index = level.walls.firstIndex(where: { $0.id == wallID }) else { return level }
+        let wall = level.walls[index]
+        let delta = wall.direction * distance
+        if let rest = abutment(of: index, atStart: atStart, in: level.walls) {
+            return slideWall(in: level, wallID: level.walls[rest.wall].id, delta: delta, tolerance: tolerance)
+        }
+        let tip = atStart ? wall.start : wall.end
+        return moveCorner(in: level, from: tip, to: tip + delta, tolerance: tolerance)
+    }
+
+    /// A dimension endpoint that was sitting on a wall corner goes with it.
+    private static func carried(_ point: Vec2, before: [Wall], after: [Wall]) -> Vec2 {
+        for i in before.indices {
+            if before[i].start.distance(to: point) < 0.01 { return point + (after[i].start - before[i].start) }
+            if before[i].end.distance(to: point) < 0.01 { return point + (after[i].end - before[i].end) }
+        }
+        return point
     }
 
     // MARK: - Exact length editing (spec §17)
@@ -187,34 +303,26 @@ public enum EditorEngine {
 
         switch strategy {
         case .moveEnd:
-            let newEnd = wall.start + axis * newLength
-            result = moveCorner(in: result, from: wall.end, to: newEnd, tolerance: tolerance)
+            result = moveEnd(of: wallID, atStart: false, by: delta, in: result, tolerance: tolerance)
         case .moveStart:
-            let newStart = wall.end - axis * newLength
-            result = moveCorner(in: result, from: wall.start, to: newStart, tolerance: tolerance)
+            result = moveEnd(of: wallID, atStart: true, by: -delta, in: result, tolerance: tolerance)
         case .symmetric:
-            let mid = wall.midpoint
-            let newStart = mid - axis * (newLength / 2)
-            let newEnd = mid + axis * (newLength / 2)
-            result = moveCorner(in: result, from: wall.start, to: newStart, tolerance: tolerance)
-            // Re-fetch: the wall's end hasn't moved yet.
-            if let updated = result.wall(withID: wallID) {
-                result = moveCorner(in: result, from: updated.end, to: newEnd, tolerance: tolerance)
-            }
+            result = moveEnd(of: wallID, atStart: true, by: -delta / 2, in: result, tolerance: tolerance)
+            result = moveEnd(of: wallID, atStart: false, by: delta / 2, in: result, tolerance: tolerance)
         case .pushBeyondEnd:
-            result = pushBeyondEnd(in: result, wall: wall, delta: delta, tolerance: tolerance)
+            if let index = level.walls.firstIndex(where: { $0.id == wallID }),
+               abutment(of: index, atStart: false, in: level.walls) != nil {
+                result = moveEnd(of: wallID, atStart: false, by: delta, in: result, tolerance: tolerance)
+            } else {
+                result = pushBeyondEnd(in: result, wall: wall, delta: delta, tolerance: tolerance)
+            }
         }
 
-        if let i = result.walls.firstIndex(where: { $0.id == wallID }) {
-            markEdited(&result.walls[i])
-            // Keep openings within the resized wall.
-            let len = result.walls[i].length
-            for j in result.walls[i].openings.indices {
-                let o = result.walls[i].openings[j]
-                let clamped = min(max(o.centerOffset, o.width / 2), max(o.width / 2, len - o.width / 2))
-                result.walls[i].openings[j].centerOffset = clamped
-            }
-        }
+        // Refused (its doors do not fit, or a room would vanish): nothing
+        // changed, so nothing is marked as edited either.
+        guard let i = result.walls.firstIndex(where: { $0.id == wallID }),
+              abs(result.walls[i].length - newLength) < 1e-6 else { return level }
+        markEdited(&result.walls[i])
         return result
     }
 
@@ -250,36 +358,83 @@ public enum EditorEngine {
         }
 
         let translation = wall.direction * delta
-        var result = level
-        var touched: Set<UUID> = []
+        var walls = level.walls
         for (wi, mapping) in graph.wallNodes.enumerated() {
-            var w = result.walls[wi]
-            var changed = false
             if wi == wallIndex {
-                w.end += translation
-                changed = true
+                walls[wi].end += translation
             } else {
-                if reachable.contains(mapping.start) {
-                    w.start += translation
-                    changed = true
-                }
-                if reachable.contains(mapping.end) {
-                    w.end += translation
-                    changed = true
-                }
-            }
-            if changed {
-                result.walls[wi] = w
-                touched.insert(w.id)
+                if reachable.contains(mapping.start) { walls[wi].start += translation }
+                if reachable.contains(mapping.end) { walls[wi].end += translation }
             }
         }
-        // Move fixtures that sit in pushed rooms? Fixtures follow only when
-        // fully on the far side — keep predictable: fixtures stay put.
-        return rebuildRooms(in: result, touchedWallIDs: touched)
+        // Fixtures stay put: whether the vanity moves with the wall is the
+        // owner's call, not the geometry's.
+        return settled(level, walls: walls) ?? level
+    }
+
+    /// Sets the inside length of a wall — face to face, the number a tape
+    /// reads — as `roomID` sees it. The conversion to the wall's own length is
+    /// exact: afterwards the room measures what was typed.
+    ///
+    /// When the wall runs on past the room, the wall that closes the room at
+    /// the chosen end is what moves. Returns nil when the length cannot be
+    /// reached (a room would vanish, or the doors would not fit).
+    public static func setClearLength(
+        in level: LevelGeometry,
+        wallID: UUID,
+        roomID: UUID?,
+        newLength: Double,
+        strategy: LengthEditStrategy,
+        tolerance: Double = 0.08
+    ) -> LevelGeometry? {
+        guard newLength > 0.05,
+              let side = ClearLength.side(of: wallID, facing: roomID, in: level) else { return nil }
+        var result = level
+        // Square corners land first time; a slanted neighbour changes the
+        // clear length by a little more or less than it moves, so close in.
+        for _ in 0..<12 {
+            guard let wall = result.wall(withID: wallID),
+                  let now = ClearLength.side(of: wallID, facing: roomID, in: result) else { return nil }
+            let short = newLength - now.length
+            if abs(short) < 1e-9 { break }
+            let next: LevelGeometry
+            if side.matchesWallEnds {
+                next = setWallLength(in: result, wallID: wallID, newLength: wall.length + short,
+                                     strategy: strategy, tolerance: tolerance)
+            } else {
+                var ends: [(id: UUID?, delta: Vec2)] = []
+                switch strategy {
+                case .moveEnd, .pushBeyondEnd: ends = [(now.closingWallAtEnd, wall.direction * short)]
+                case .moveStart: ends = [(now.closingWallAtStart, wall.direction * -short)]
+                case .symmetric:
+                    ends = [(now.closingWallAtEnd, wall.direction * (short / 2)),
+                            (now.closingWallAtStart, wall.direction * (-short / 2))]
+                }
+                var moving = result
+                for end in ends {
+                    guard let id = end.id else { return nil }
+                    moving = translateWall(in: moving, wallID: id, delta: end.delta, tolerance: tolerance)
+                }
+                next = moving
+            }
+            guard next != result else { return nil }
+            result = next
+        }
+        guard let reached = ClearLength.side(of: wallID, facing: roomID, in: result),
+              abs(reached.length - newLength) < 1e-6 else { return nil }
+        // Keep the length the scan found, not one of the steps on the way.
+        if let i = result.walls.firstIndex(where: { $0.id == wallID }), let was = level.wall(withID: wallID),
+           result.walls[i].originalLength != nil {
+            result.walls[i].originalLength = was.originalLength ?? was.length
+        }
+        return result
     }
 
     // MARK: - Wall add / delete / split
 
+    /// Draws a wall. Ends near a corner join it; ends near the middle of a
+    /// wall stop on that wall. A wall that closes off part of a room makes it
+    /// two rooms, and one that completes a loop makes the room inside it.
     public static func addWall(
         to level: LevelGeometry,
         from: Vec2,
@@ -291,8 +446,11 @@ public enum EditorEngine {
     ) -> (LevelGeometry, Wall) {
         var result = level
         // Snap endpoints to existing corners when close.
-        let snappedStart = nearestCorner(in: level, to: from, tolerance: snapTolerance) ?? from
-        let snappedEnd = nearestCorner(in: level, to: end, tolerance: snapTolerance) ?? end
+        let along = (end - from).normalized
+        let snappedStart = nearestCorner(in: level, to: from, tolerance: snapTolerance)
+            ?? onNearestWall(in: level, from, along: along, tolerance: snapTolerance) ?? from
+        let snappedEnd = nearestCorner(in: level, to: end, tolerance: snapTolerance)
+            ?? onNearestWall(in: level, end, along: along, tolerance: snapTolerance) ?? end
         let wall = Wall(
             start: snappedStart,
             end: snappedEnd,
@@ -300,15 +458,42 @@ public enum EditorEngine {
             thickness: thickness,
             changeStatus: changeStatus,
             source: .manualEntry,
-            confidence: .high
+            confidence: .high,
+            // Drawn down its middle at a thickness nobody measured yet.
+            thicknessSource: .assumed
         )
         result.walls.append(wall)
-        return (result, wall)
+        return (RoomRebuilder.dividing(result, byAdding: wall.id), wall)
     }
 
+    /// Where a wall drawn along `along` meets the wall its end was put down
+    /// beside, keeping the drawn direction.
+    private static func onNearestWall(
+        in level: LevelGeometry, _ point: Vec2, along: Vec2, tolerance: Double
+    ) -> Vec2? {
+        level.walls
+            .filter { GeometryOps.distanceToSegment(point, $0.start, $0.end) <= $0.thickness / 2 + tolerance }
+            .compactMap { wall -> Vec2? in
+                if abs(wall.direction.cross(along)) > 0.3,
+                   let meeting = GeometryOps.lineIntersection(point, point + along, wall.start, wall.end),
+                   GeometryOps.distanceToSegment(meeting, wall.start, wall.end) < 1e-6 {
+                    return meeting
+                }
+                return nil
+            }
+            .min { $0.distance(to: point) < $1.distance(to: point) }
+    }
+
+    /// Removes a wall record. Rooms on both sides of it stay two rooms that
+    /// now meet in the open along its middle — an open kitchen is still a
+    /// kitchen — and can be merged by hand. A room it faced alone keeps the
+    /// outline it was measured at.
     public static func deleteWall(in level: LevelGeometry, wallID: UUID) -> LevelGeometry {
         var result = level
         result.walls.removeAll { $0.id == wallID }
+        if let rooms = RoomRebuilder.following(level.rooms, before: level.walls, after: result.walls) {
+            result.rooms = rooms
+        }
         for i in result.rooms.indices {
             result.rooms[i].wallIDs.removeAll { $0 == wallID }
         }
@@ -378,7 +563,9 @@ public enum EditorEngine {
         let clampedCenter = min(max(centerOffset, width / 2), wall.length - width / 2)
         let newStart = clampedCenter - width / 2
         let newEnd = clampedCenter + width / 2
-        for o in wall.openings {
+        // What goes into a new wall is new, whatever tool drew it.
+        let status: ChangeStatus = wall.changeStatus == .new ? .new : changeStatus
+        for o in wall.openings where standTogether(o.changeStatus, status) {
             if newStart < o.endOffset && newEnd > o.startOffset { return nil }
         }
         let opening = WallOpening(
@@ -389,7 +576,7 @@ public enum EditorEngine {
             sillHeight: kind == .window ? max(sillHeight, 0) : 0,
             // Derived from the surrounding rooms until set by hand.
             swing: nil,
-            changeStatus: changeStatus,
+            changeStatus: status,
             source: .manualEntry,
             confidence: .high
         )
@@ -399,21 +586,58 @@ public enum EditorEngine {
         return (result, opening)
     }
 
+    /// Updates an opening, fitted to its wall (see `fittedOpening`).
     public static func updateOpening(
         in level: LevelGeometry,
         wallID: UUID,
         opening: WallOpening
     ) -> LevelGeometry {
-        var result = level
-        guard let wi = result.walls.firstIndex(where: { $0.id == wallID }),
-              let oi = result.walls[wi].openings.firstIndex(where: { $0.id == opening.id })
+        guard let wi = level.walls.firstIndex(where: { $0.id == wallID }),
+              let oi = level.walls[wi].openings.firstIndex(where: { $0.id == opening.id })
         else { return level }
-        var updated = opening
-        let wall = result.walls[wi]
-        updated.width = min(updated.width, wall.length)
-        updated.centerOffset = min(max(updated.centerOffset, updated.width / 2), wall.length - updated.width / 2)
-        result.walls[wi].openings[oi] = updated
+        var result = level
+        result.walls[wi].openings[oi] = fittedOpening(opening, on: level.walls[wi])
+        result.walls[wi].openings.sort { $0.centerOffset < $1.centerOffset }
         return result
+    }
+
+    /// The opening as it can actually be built into `wall`: clear of the
+    /// openings either side of it, inside the wall's ends, and no taller than
+    /// the wall. The editor compares the result with what was typed and says
+    /// so when the two differ — a size is never trimmed in silence.
+    ///
+    /// Only what changed is held to the rules: nudging a scanned window that
+    /// already sits a hair above its wall does not resize it.
+    public static func fittedOpening(_ opening: WallOpening, on wall: Wall) -> WallOpening {
+        var fitted = opening
+        let stored = wall.openings.first { $0.id == opening.id }
+
+        // The free run of wall around where the opening is (or was).
+        let anchor = stored?.centerOffset ?? opening.centerOffset
+        var from = 0.0, to = wall.length
+        for other in wall.openings where other.id != opening.id
+            && standTogether(other.changeStatus, opening.changeStatus) {
+            if let stored, stored.startOffset < other.endOffset - 1e-9, stored.endOffset > other.startOffset + 1e-9 {
+                continue    // they overlapped before this edit
+            }
+            if other.centerOffset <= anchor { from = max(from, other.endOffset) }
+            else { to = min(to, other.startOffset) }
+        }
+        if to > from {
+            fitted.width = min(opening.width, to - from)
+            fitted.centerOffset = min(max(opening.centerOffset, from + fitted.width / 2), to - fitted.width / 2)
+        }
+        if stored == nil || stored?.height != opening.height || stored?.sillHeight != opening.sillHeight {
+            fitted.sillHeight = min(max(0, opening.sillHeight), max(0, wall.height - 0.05))
+            fitted.height = min(opening.height, wall.height - fitted.sillHeight)
+        }
+        return fitted
+    }
+
+    /// Whether two pieces of work ever exist at the same moment. A door coming
+    /// out and the window going in its place do not, so they may overlap.
+    static func standTogether(_ a: ChangeStatus, _ b: ChangeStatus) -> Bool {
+        !((a == .demolish && b == .new) || (a == .new && b == .demolish))
     }
 
     public static func deleteOpening(in level: LevelGeometry, openingID: UUID) -> LevelGeometry {
@@ -471,30 +695,29 @@ public enum EditorEngine {
         return result
     }
 
-    /// Merges two rooms that share boundary walls: the shared walls are
-    /// removed from the combined loop and the polygon is rebuilt. Returns nil
-    /// when the rooms don't share a wall or the merged loop doesn't close.
+    /// Merges two rooms that are side by side, across a wall or an open line.
+    /// Returns nil when they do not share a side.
     public static func mergeRooms(
         in level: LevelGeometry, roomA: UUID, roomB: UUID
     ) -> LevelGeometry? {
         guard let a = level.room(withID: roomA), let b = level.room(withID: roomB) else { return nil }
-        let setA = Set(a.wallIDs)
-        let setB = Set(b.wallIDs)
-        let shared = setA.intersection(setB)
-        guard !shared.isEmpty else { return nil }
-        let keepIDs = setA.union(setB).subtracting(shared)
-        let keepWalls = level.walls.filter { keepIDs.contains($0.id) }
-        guard let polygon = GeometryCleaner.loopPolygon(from: keepWalls, tolerance: 0.2) else { return nil }
+        // Along the finished faces, plus the floor the wall between them
+        // stood on: that floor is in the merged room and gets the flooring.
+        guard let polygon = RoomRebuilder.mergedOutline(a.polygon, b.polygon) else { return nil }
 
         var result = level
         var merged = a
         merged.polygon = polygon
-        merged.wallIDs = keepWalls.map(\.id)
+        merged.wallIDs = RoomRebuilder.wallIDs(along: polygon, walls: level.walls)
         merged.ceilingHeight = a.ceilingHeight ?? b.ceilingHeight
+        if a.ceilingHeight == nil { merged.ceilingHeightSource = b.ceilingHeightSource }
         if let ai = result.rooms.firstIndex(where: { $0.id == roomA }) {
             result.rooms[ai] = merged
         }
         result.rooms.removeAll { $0.id == roomB }
+        for i in result.fixtures.indices where result.fixtures[i].roomID == roomB {
+            result.fixtures[i].roomID = roomA
+        }
         // Interior shared walls are usually demolished rather than deleted;
         // leave them in the wall list so the user decides. Rooms no longer
         // reference them.
@@ -559,15 +782,15 @@ public enum EditorEngine {
         guard let index = result.rooms.firstIndex(where: { $0.id == roomID }) else { return nil }
         var first = room
         first.polygon = polyA
-        first.wallIDs = []
+        first.wallIDs = RoomRebuilder.wallIDs(along: polyA, walls: level.walls)
         var second = room
         second.id = UUID()
-        second.name = room.name + " 2"
+        second.name = RoomRebuilder.unusedName(room.name, among: Set(level.rooms.map(\.name)))
         second.polygon = polyB
-        second.wallIDs = []
+        second.wallIDs = RoomRebuilder.wallIDs(along: polyB, walls: level.walls)
         result.rooms[index] = first
         result.rooms.insert(second, at: index + 1)
-        return result
+        return RoomRebuilder.reassigningFixtures(in: result, rooms: [roomID])
     }
 
     // MARK: - Change status (renovation markup)
@@ -577,11 +800,21 @@ public enum EditorEngine {
     ) -> LevelGeometry {
         var result = level
         guard let i = result.walls.firstIndex(where: { $0.id == wallID }) else { return level }
+        let was = result.walls[i].changeStatus
         result.walls[i].changeStatus = status
-        // Openings on a demolished wall are demolished with it.
-        if status == .demolish {
-            for j in result.walls[i].openings.indices {
+        for j in result.walls[i].openings.indices {
+            let opening = result.walls[i].openings[j].changeStatus
+            switch (was, status) {
+            case (_, .demolish):
+                // Openings on a demolished wall are demolished with it.
                 result.walls[i].openings[j].changeStatus = .demolish
+            case (.demolish, _) where opening == .demolish:
+                // …and come back with it, or the wall returns without its doors.
+                result.walls[i].openings[j].changeStatus = status
+            case (.existing, .new) where opening == .existing, (.new, .existing) where opening == .new:
+                result.walls[i].openings[j].changeStatus = status
+            default:
+                break
             }
         }
         return result
@@ -625,25 +858,59 @@ public enum EditorEngine {
 
     // MARK: - Endpoint adjustment
 
-    /// Returns the wall with endpoints replaced, re-projecting openings so
-    /// they keep their physical (world) location on the new wall axis, then
-    /// clamping them inside the wall. Never drops an opening.
-    static func adjustingEndpoint(_ wall: Wall, newStart: Vec2?, newEnd: Vec2?) -> Wall {
-        var result = wall
-        // World positions of openings before the move.
-        let worldCenters = wall.openings.map { wall.point(atOffset: $0.centerOffset) }
-        result.start = newStart ?? wall.start
-        result.end = newEnd ?? wall.end
-        let newLength = result.length
-        guard newLength > 1e-9 else { return result }
-        let axis = result.direction
-        for i in result.openings.indices {
-            let projected = (worldCenters[i] - result.start).dot(axis)
-            let halfWidth = min(result.openings[i].width, newLength) / 2
-            result.openings[i].width = min(result.openings[i].width, newLength)
-            result.openings[i].centerOffset = min(max(projected, halfWidth), newLength - halfWidth)
+    /// The wall's openings after its ends moved: each keeps its physical place,
+    /// then is slid just far enough to stay on the wall and off its neighbours.
+    /// Nil when the wall became too short to hold them all — an opening is
+    /// never dropped, narrowed or stacked on another to make an edit fit.
+    static func keepingOpenings(of wall: Wall, start: Vec2, end: Vec2) -> [WallOpening]? {
+        guard !wall.openings.isEmpty else { return [] }
+        let length = start.distance(to: end)
+        guard length > 1e-9 else { return nil }
+        let axis = (end - start) / length
+        var openings = wall.openings
+        for i in openings.indices {
+            let center = wall.point(atOffset: openings[i].centerOffset)
+            openings[i].centerOffset = (center - start).dot(axis)
         }
-        return result
+        openings.sort { $0.centerOffset < $1.centerOffset }
+
+        // A scan can hand back openings that already collide or overhang;
+        // those are kept as found rather than blocking every later edit.
+        let slack = 1e-6
+        func collides(_ list: [WallOpening], _ limit: Double) -> Bool {
+            for i in list.indices {
+                if list[i].startOffset < -slack || list[i].endOffset > limit + slack { return true }
+                for j in list.indices where j > i && standTogether(list[i].changeStatus, list[j].changeStatus) {
+                    if list[i].endOffset > list[j].startOffset + slack, list[j].endOffset > list[i].startOffset + slack { return true }
+                }
+            }
+            return false
+        }
+        guard collides(openings, length) else { return openings }
+        if collides(wall.openings, wall.length) {
+            for i in openings.indices {
+                let half = min(openings[i].width, length) / 2
+                openings[i].centerOffset = min(max(openings[i].centerOffset, half), length - half)
+            }
+            return openings
+        }
+
+        // Push right off the start, then left off the end.
+        for i in openings.indices {
+            var from = 0.0
+            for j in openings.indices where j < i && standTogether(openings[i].changeStatus, openings[j].changeStatus) {
+                from = max(from, openings[j].endOffset)
+            }
+            openings[i].centerOffset = max(openings[i].centerOffset, from + openings[i].width / 2)
+        }
+        for i in openings.indices.reversed() {
+            var to = length
+            for j in openings.indices where j > i && standTogether(openings[i].changeStatus, openings[j].changeStatus) {
+                to = min(to, openings[j].startOffset)
+            }
+            openings[i].centerOffset = min(openings[i].centerOffset, to - openings[i].width / 2)
+        }
+        return collides(openings, length) ? nil : openings
     }
 
     // MARK: - Snapping helpers
@@ -689,34 +956,11 @@ public enum EditorEngine {
         in level: LevelGeometry, wallID: UUID, thickness: Double
     ) -> LevelGeometry {
         guard let index = level.walls.firstIndex(where: { $0.id == wallID }) else { return level }
-        var result = level
-        result.walls[index].thickness = max(0.01, thickness)
-        if result.walls[index].thicknessSource != nil {
-            result.walls[index].thicknessSource = .edited
+        var walls = level.walls
+        walls[index].thickness = max(0.01, thickness)
+        if walls[index].thicknessSource != nil {
+            walls[index].thicknessSource = .edited
         }
-        return rebuildRooms(in: result, touchedWallIDs: [wallID])
-    }
-
-    // MARK: - Room polygon rebuild
-
-    /// Recomputes polygons of rooms whose bounding walls changed, using the
-    /// wall loop. Rooms whose loop no longer closes keep their old polygon —
-    /// the QA engine reports the discrepancy instead of geometry silently
-    /// changing shape.
-    static func rebuildRooms(in level: LevelGeometry, touchedWallIDs: Set<UUID>) -> LevelGeometry {
-        guard !touchedWallIDs.isEmpty else { return level }
-        var result = level
-        for i in result.rooms.indices {
-            let room = result.rooms[i]
-            guard !room.wallIDs.isEmpty else { continue }
-            guard !Set(room.wallIDs).isDisjoint(with: touchedWallIDs) else { continue }
-            let walls = room.wallIDs.compactMap { id in result.walls.first { $0.id == id } }
-            guard walls.count >= 3 else { continue }
-            if let polygon = GeometryCleaner.loopPolygon(from: walls, tolerance: 0.2) {
-                // The loop follows the centerlines; the room is inside the faces.
-                result.rooms[i].polygon = GeometryCleaner.interiorPolygon(fromCenterlineLoop: polygon, walls: walls)
-            }
-        }
-        return result
+        return settled(level, walls: walls) ?? level
     }
 }
