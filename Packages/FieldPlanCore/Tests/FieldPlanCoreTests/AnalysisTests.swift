@@ -335,7 +335,8 @@ final class AutoLabelingTests: XCTestCase {
         let labels = texts(in: scene, layer: .labels)
         // The compact form a floor plan uses: whole inches, a lowercase x,
         // no spaces inside the feet-and-inches.
-        XCTAssertTrue(labels.contains { $0 == "15'0\" x 12'0\"" }, "\(labels)")
+        // Horizontal first: this room is 12 wide on the sheet and 15 deep.
+        XCTAssertTrue(labels.contains { $0 == "12'0\" x 15'0\"" }, "\(labels)")
         // The name is set as entered, not shouted.
         XCTAssertTrue(labels.contains("Bedroom"), "\(labels)")
         // A rectangle really is W x D, so it carries no qualifier.
