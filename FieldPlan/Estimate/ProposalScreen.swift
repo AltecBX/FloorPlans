@@ -13,6 +13,7 @@ struct ProposalOptions {
     var detail: Detail = .byRoom
     var showQuantities = true
     var includePlan = true
+    var include3D = true
     var signatures = true
 }
 
@@ -21,7 +22,7 @@ struct ProposalScreen: View {
     @Environment(\.modelContext) private var context
     let project: ProjectRecord
     let estimate: Estimate
-    let levels: [LevelGeometry]
+    let snapshot: PlanSnapshot
     @Binding var document: EstimateDocument
 
     @StateObject private var store = EstimateStore.shared
@@ -62,7 +63,8 @@ struct ProposalScreen: View {
                     ForEach(ProposalOptions.Detail.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Quantities", isOn: $options.showQuantities)
-                Toggle("Floor plan", isOn: $options.includePlan)
+                Toggle("Floor plans", isOn: $options.includePlan)
+                Toggle("3D pictures", isOn: $options.include3D)
                 Toggle("Signature lines", isOn: $options.signatures)
             }
             Section("Letter") {
@@ -160,11 +162,10 @@ struct ProposalScreen: View {
 
     private func generate() {
         do {
-            let safe = project.name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
             let url = ProjectStore.shared.exportsDir(project.id)
-                .appendingPathComponent("\(safe.isEmpty ? "Project" : safe) Proposal.pdf")
+                .appendingPathComponent("\(PlanSheetSupport.fileName(project.name)) Proposal.pdf")
             try ProposalBuilder.generate(
-                project: project, estimate: estimate, levels: levels, document: document,
+                project: project, snapshot: snapshot, estimate: estimate, document: document,
                 book: store.book, options: options, outputURL: url)
             document.proposedAt = Date()
             document.proposedTotal = options.detail == .none ? nil : estimate.total

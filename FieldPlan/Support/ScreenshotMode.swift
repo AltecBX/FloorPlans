@@ -117,7 +117,7 @@ struct ScreenshotRoot: View {
                 let estimate = Estimator.compute(document, levels: snapshot.levels, book: store.book)
                 let out = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 try ProposalBuilder.generate(
-                    project: made, estimate: estimate, levels: snapshot.levels, document: document, book: store.book,
+                    project: made, snapshot: snapshot, estimate: estimate, document: document, book: store.book,
                     options: ProposalOptions(), outputURL: out.appendingPathComponent("proposal.pdf"))
                 _ = try ReportBuilder.generate(
                     project: made, snapshot: snapshot, options: ReportOptions(),
@@ -156,13 +156,14 @@ private struct EstimateChild: View {
     @State private var document = EstimateDocument()
 
     var body: some View {
-        let levels = (try? ProjectStore.shared.activeSnapshot(for: project, context: context))?.levels ?? []
+        let snapshot = try? ProjectStore.shared.activeSnapshot(for: project, context: context)
+        let levels = snapshot?.levels ?? []
         let estimate = Estimator.compute(document, levels: levels, book: EstimateStore.shared.book)
         Group {
             if screen == "shopping" {
                 MaterialListScreen(project: project, lines: estimate.lines, document: $document)
-            } else {
-                ProposalScreen(project: project, estimate: estimate, levels: levels, document: $document)
+            } else if let snapshot {
+                ProposalScreen(project: project, estimate: estimate, snapshot: snapshot, document: $document)
             }
         }
         .onAppear { document = EstimateStore.shared.document(for: project.id) }

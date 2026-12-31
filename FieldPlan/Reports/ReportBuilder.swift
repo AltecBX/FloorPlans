@@ -93,19 +93,8 @@ enum ReportBuilder {
         /// A drawing sheet on a page of its own size. The next text starts a
         /// fresh page.
         func sheet(_ scene: PlanScene, picture: (image: UIImage, area: CGRect)? = nil) {
-            let size = PlanImageRenderer.pageSize(of: scene) ?? ReportBuilder.pageSize
-            let bounds = CGRect(origin: .zero, size: size)
-            context.beginPage(withBounds: bounds, pageInfo: [:])
+            let size = SheetPage(scene: scene, picture: picture).draw(in: context)
             pageNumber += 1
-            PlanImageRenderer.draw(scene, in: context.cgContext, rect: bounds)
-            if let picture {
-                let image = picture.image, area = picture.area
-                let scale = min(area.width / image.size.width, area.height / image.size.height)
-                let fitted = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-                image.draw(in: CGRect(
-                    x: area.midX - fitted.width / 2, y: area.midY - fitted.height / 2,
-                    width: fitted.width, height: fitted.height))
-            }
             let number = NSAttributedString(string: "Page \(pageNumber)", attributes: [
                 .font: UIFont.systemFont(ofSize: 7), .foregroundColor: UIColor.gray,
             ])
@@ -251,14 +240,32 @@ enum ReportBuilder {
     // MARK: - Pages prepared before drawing
 
     /// A full-page sheet, with a picture laid into it for a 3D view.
-    private struct SheetPage {
+    struct SheetPage {
         var scene: PlanScene
         var picture: (image: UIImage, area: CGRect)?
+
+        /// Starts a page of the sheet's own size and draws it. Returns the size.
+        @discardableResult
+        func draw(in context: UIGraphicsPDFRendererContext) -> CGSize {
+            let size = PlanImageRenderer.pageSize(of: scene) ?? ReportBuilder.pageSize
+            let bounds = CGRect(origin: .zero, size: size)
+            context.beginPage(withBounds: bounds, pageInfo: [:])
+            PlanImageRenderer.draw(scene, in: context.cgContext, rect: bounds)
+            if let picture {
+                let image = picture.image, area = picture.area
+                let scale = min(area.width / image.size.width, area.height / image.size.height)
+                let fitted = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                image.draw(in: CGRect(
+                    x: area.midX - fitted.width / 2, y: area.midY - fitted.height / 2,
+                    width: fitted.width, height: fitted.height))
+            }
+            return size
+        }
     }
 
     /// Composes the plan and 3D pages. Done before the PDF is opened: Metal
     /// work does not belong in a drawing callback.
-    private static func sheetPages(
+    static func sheetPages(
         project: ProjectRecord, snapshot: PlanSnapshot, options: ReportOptions, photoNumbers: [UUID: Int]
     ) -> [SheetPage] {
         let levels = PlanSheetSupport.ordered(snapshot.levels)

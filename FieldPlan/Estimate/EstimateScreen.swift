@@ -11,7 +11,7 @@ struct EstimateScreen: View {
     @StateObject private var store = EstimateStore.shared
     @State private var document = EstimateDocument()
     @State private var levels: [LevelGeometry] = []
-    @State private var planName = ""
+    @State private var snapshot: PlanSnapshot? = nil
     @State private var loaded = false
     @State private var sheet: EstimateSheet? = nil
     @State private var pendingPackage: JobPackage? = nil
@@ -162,7 +162,7 @@ struct EstimateScreen: View {
                     .monospacedDigit()
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)
-                Text("From the plan “\(planName)”")
+                Text("From the plan “\(snapshot?.name ?? "")”")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -214,10 +214,12 @@ struct EstimateScreen: View {
             } label: {
                 Label("Shopping List", systemImage: "cart.fill")
             }
-            NavigationLink {
-                ProposalScreen(project: project, estimate: estimate, levels: levels, document: $document)
-            } label: {
-                Label("Make a Proposal", systemImage: "signature")
+            if let snapshot {
+                NavigationLink {
+                    ProposalScreen(project: project, estimate: estimate, snapshot: snapshot, document: $document)
+                } label: {
+                    Label("Make a Proposal", systemImage: "signature")
+                }
             }
         }
     }
@@ -274,7 +276,7 @@ struct EstimateScreen: View {
         do {
             let snapshot = try ProjectStore.shared.activeSnapshot(for: project, context: context)
             levels = snapshot.levels.sorted { $0.storyIndex < $1.storyIndex }
-            planName = snapshot.name
+            self.snapshot = snapshot
             if !loaded { document = store.document(for: project.id) }
             loaded = true
         } catch {

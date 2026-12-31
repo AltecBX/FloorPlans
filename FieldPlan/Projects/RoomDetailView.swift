@@ -80,7 +80,7 @@ struct RoomDetailView: View {
                             Text("Wall \(index + 1)")
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text(formatter.length(wall.length))
+                            Text(formatter.length(ClearLength.clearLength(of: wall.id, in: level, facing: room.id) ?? wall.length))
                                 .monospacedDigit()
                             if let evidence = wall.evidence {
                                 Text(evidence.percentText)
@@ -99,7 +99,7 @@ struct RoomDetailView: View {
                 } header: {
                     Text("Wall Lengths")
                 } footer: {
-                    Text("The percentage is an evidence score — scanner confidence, mesh coverage and tracking — not a measured accuracy. Verify against a tape in Accuracy → Test From Plan.")
+                    Text("Lengths are inside the room, wall face to wall face. The percentage is an evidence score — scanner confidence, mesh coverage and tracking — not a measured accuracy. Verify against a tape in Accuracy → Test From Plan.")
                 }
 
                 Section("Documentation") {

@@ -109,9 +109,22 @@ enum ProposalBuilder {
     }
 
     static func generate(
-        project: ProjectRecord, estimate: Estimate, levels: [LevelGeometry], document: EstimateDocument,
+        project: ProjectRecord, snapshot: PlanSnapshot, estimate: Estimate, document: EstimateDocument,
         book: PriceBook, options: ProposalOptions, outputURL: URL
     ) throws {
+        var sheets: [ReportBuilder.SheetPage] = []
+        if options.includePlan || options.include3D {
+            let hasWork = snapshot.levels.contains { $0.hasRenovationWork }
+            var pages = ReportOptions()
+            pages.includeExistingPlan = !hasWork
+            pages.includeDemolitionPlan = true
+            pages.includeProposedPlan = true
+            pages.planDimensions = false
+            pages.includePhotos = false
+            pages.include3D = options.include3D
+            sheets = ReportBuilder.sheetPages(project: project, snapshot: snapshot, options: pages, photoNumbers: [:])
+            if !options.includePlan { sheets = sheets.filter { $0.picture != nil } }
+        }
         let settings = SettingsStore.shared
         let today = Date()
         let day: (Date) -> String = { $0.formatted(date: .long, time: .omitted) }
@@ -125,7 +138,6 @@ enum ProposalBuilder {
             kCGPDFContextTitle as String: "\(project.name) — Proposal",
             kCGPDFContextAuthor as String: company,
         ]
-        let formatter = settings.formatter
         let logo = settings.companyLogo
         let license = settings.companyLicense
         let clientName = project.clientName, clientPhone = project.clientPhone, clientEmail = project.clientEmail
@@ -251,26 +263,9 @@ enum ProposalBuilder {
                 pen.y += 24
             }
 
-            // Plans
-            if options.includePlan {
-                let hasChanges = levels.contains { level in
-                    level.walls.contains { wall in wall.changeStatus != .existing || wall.openings.contains { $0.changeStatus != .existing } }
-                        || level.fixtures.contains { $0.changeStatus != .existing }
-                }
-                for level in levels where !(level.walls.isEmpty && level.rooms.isEmpty) {
-                    pen.newPage()
-                    pen.heading("\(hasChanges ? "Proposed plan" : "Floor plan") — \(level.name)")
-                    var plan = PlanGenerator.Options()
-                    plan.mode = hasChanges ? .proposed : .existing
-                    plan.formatter = formatter
-                    plan.showDimensions = true
-                    let scene = PlanGenerator.scene(for: level, options: plan)
-                    PlanImageRenderer.draw(scene, in: context.cgContext, rect: CGRect(
-                        x: pen.left, y: pen.y, width: pen.width, height: bottom - pen.y - 16))
-                    pen.y = bottom - 12
-                    pen.attributed("Not to scale. Verify dimensions on site before ordering.", Ink.small, Ink.quiet)
-                        .draw(at: CGPoint(x: pen.left, y: pen.y))
-                }
+            // The same drawing sheets the report carries, at true scale.
+            for sheet in sheets {
+                sheet.draw(in: context)
             }
         }
     }
