@@ -65,6 +65,26 @@ final class PolygonOffsetTests: XCTestCase {
     }
 }
 
+final class EdgeWallTests: XCTestCase {
+
+    func testAPartitionMeetingTheMiddleOfAnEdgeDoesNotSetItsInset() {
+        // The thin partition's end is exactly as near the edge's middle as the
+        // bearing wall itself, and comes first in the list.
+        var walls = [
+            Wall(start: Vec2(2, 0), end: Vec2(2, -3), thickness: 0.1),
+            Wall(start: Vec2(0, 0), end: Vec2(4, 0), thickness: 0.4),
+            Wall(start: Vec2(4, 0), end: Vec2(4, 3), thickness: 0.2),
+            Wall(start: Vec2(4, 3), end: Vec2(0, 3), thickness: 0.2),
+            Wall(start: Vec2(0, 3), end: Vec2(0, 0), thickness: 0.2),
+        ]
+        for i in walls.indices { walls[i].thicknessSource = .measured }
+        let loop = [Vec2(0, 0), Vec2(4, 0), Vec2(4, 3), Vec2(0, 3)]
+        let interior = GeometryCleaner.interiorPolygon(fromCenterlineLoop: loop, walls: walls)
+        XCTAssertEqual(Rect2(containing: interior).minY, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(GeometryOps.area(interior), 3.8 * 2.7, accuracy: 1e-9)
+    }
+}
+
 final class WallAssemblyTests: XCTestCase {
 
     private func face(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double,

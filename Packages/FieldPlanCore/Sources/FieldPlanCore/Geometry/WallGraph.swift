@@ -163,6 +163,13 @@ public struct WallGraph {
         return outer.reversed()
     }
 
+    /// Outline of every separate group of walls, counter-clockwise. A core
+    /// standing free inside a room is a group of its own, and the room's face
+    /// runs straight past it.
+    func outlines() -> [[Vec2]] {
+        allFaces().filter { GeometryOps.signedArea($0) < 0 }.map { $0.reversed() }
+    }
+
     /// All faces including the outer one (signed polygons, unfiltered).
     /// Interior faces come out counter-clockwise, the outer face clockwise.
     private func allFaces() -> [[Vec2]] {
@@ -270,25 +277,32 @@ public enum GeometryCleaner {
     /// Openings are dropped from the split copies: this exists to build a graph
     /// for room detection, not to edit the plan's real walls.
     public static func splitAtJunctions(_ walls: [Wall], tolerance: Double = 0.15) -> [Wall] {
+        splitAtJunctions(walls, tolerance: tolerance, endTolerance: tolerance)
+    }
+
+    /// - Parameter endTolerance: how near a wall's own end a junction may be.
+    ///   Anything beyond the graph's clustering distance is a real corner — a
+    ///   4" jog — and has to be cut, or the room behind it never closes.
+    static func splitAtJunctions(_ walls: [Wall], tolerance: Double, endTolerance: Double) -> [Wall] {
         let endpoints = walls.flatMap { [$0.start, $0.end] }
         var out: [Wall] = []
         for wall in walls {
             let length = wall.length
-            guard length > tolerance * 2 else { out.append(wall); continue }
+            guard length > endTolerance * 2 else { out.append(wall); continue }
             let direction = wall.direction
 
             var cuts: [Double] = []
             for point in endpoints {
                 let offset = point - wall.start
                 let along = offset.dot(direction)
-                guard along > tolerance, along < length - tolerance else { continue }
+                guard along > endTolerance, along < length - endTolerance else { continue }
                 if abs(offset.cross(direction)) <= tolerance { cuts.append(along) }
             }
             guard !cuts.isEmpty else { out.append(wall); continue }
 
             var stops: [Double] = [0]
-            for cut in cuts.sorted() where cut - (stops.last ?? 0) > tolerance { stops.append(cut) }
-            if length - (stops.last ?? 0) > tolerance { stops.append(length) } else { stops[stops.count - 1] = length }
+            for cut in cuts.sorted() where cut - (stops.last ?? 0) > endTolerance { stops.append(cut) }
+            if length - (stops.last ?? 0) > endTolerance { stops.append(length) } else { stops[stops.count - 1] = length }
 
             for index in 0..<(stops.count - 1) {
                 var segment = wall

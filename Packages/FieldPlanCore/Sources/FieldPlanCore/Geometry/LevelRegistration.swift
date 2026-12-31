@@ -17,9 +17,11 @@ public enum LevelRegistration {
         for i in result.walls.indices {
             result.walls[i].start += delta
             result.walls[i].end += delta
+            result.walls[i].scannedFaces = result.walls[i].scannedFaces?.map { $0.moved { $0 + delta } }
         }
         for i in result.rooms.indices {
             result.rooms[i].polygon = result.rooms[i].polygon.map { $0 + delta }
+            result.rooms[i].holes = result.rooms[i].holes?.map { $0.map { $0 + delta } }
         }
         for i in result.fixtures.indices {
             result.fixtures[i].center += delta
@@ -28,6 +30,11 @@ public enum LevelRegistration {
             result.annotations[i].position += delta
             result.annotations[i].pointA = result.annotations[i].pointA.map { $0 + delta }
             result.annotations[i].pointB = result.annotations[i].pointB.map { $0 + delta }
+        }
+        result.scanWarnings = result.scanWarnings?.map { warning in
+            var moved = warning
+            moved.location = warning.location.map { $0 + delta }
+            return moved
         }
         return result
     }
@@ -40,9 +47,11 @@ public enum LevelRegistration {
         for i in result.walls.indices {
             result.walls[i].start = turn(result.walls[i].start)
             result.walls[i].end = turn(result.walls[i].end)
+            result.walls[i].scannedFaces = result.walls[i].scannedFaces?.map { $0.moved(turn) }
         }
         for i in result.rooms.indices {
             result.rooms[i].polygon = result.rooms[i].polygon.map(turn)
+            result.rooms[i].holes = result.rooms[i].holes?.map { $0.map(turn) }
         }
         for i in result.fixtures.indices {
             result.fixtures[i].center = turn(result.fixtures[i].center)
@@ -52,6 +61,11 @@ public enum LevelRegistration {
             result.annotations[i].position = turn(result.annotations[i].position)
             result.annotations[i].pointA = result.annotations[i].pointA.map(turn)
             result.annotations[i].pointB = result.annotations[i].pointB.map(turn)
+        }
+        result.scanWarnings = result.scanWarnings?.map { warning in
+            var moved = warning
+            moved.location = warning.location.map(turn)
+            return moved
         }
         if let north = result.northAngle {
             result.northAngle = GeometryAngle.normalize(north + angle)
