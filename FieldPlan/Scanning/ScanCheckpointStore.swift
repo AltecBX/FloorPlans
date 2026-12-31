@@ -71,6 +71,8 @@ final class ScanCheckpointStore {
         var rooms: [UUID: UUID] = [:]
         var maps: [UUID: UUID] = [:]
         var placed: [UUID: Vec2] = [:]
+        /// Height of the picked level's floor in each walk's coordinates.
+        var floors: [UUID: Double] = [:]
     }
 
     private func framesURL(_ projectID: UUID) -> URL {
@@ -166,6 +168,14 @@ final class ScanCheckpointStore {
     /// Drops a room the owner chose to scan again. Its files stay on disk.
     func forget(_ id: UUID, projectID: UUID) throws {
         try write(checkpoints(for: projectID).filter { $0.id != id }, to: indexURL(projectID))
+    }
+
+    /// Names a room that is still waiting to be put on the plan.
+    func rename(_ id: UUID, to name: String, projectID: UUID) throws {
+        var all = checkpoints(for: projectID)
+        guard let index = all.firstIndex(where: { $0.id == id }) else { return }
+        all[index].roomName = name
+        try write(all, to: indexURL(projectID))
     }
 
     /// What an interrupted walk left behind, or nil when there is nothing.

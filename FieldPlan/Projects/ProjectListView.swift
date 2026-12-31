@@ -217,11 +217,14 @@ struct ProjectListView: View {
             ProjectRow(project: project)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
+            // Red by tint, not by role: a destructive role slides the row
+            // away at once, before the question has been answered.
+            Button {
                 deleteTarget = project
             } label: {
                 Label("Delete", systemImage: "trash")
             }
+            .tint(.red)
             Button {
                 toggleArchive(project)
             } label: {

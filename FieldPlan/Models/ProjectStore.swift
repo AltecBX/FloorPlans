@@ -348,6 +348,15 @@ final class ProjectStore: ObservableObject {
         return updated
     }
 
+    /// Locks or unlocks a plan, in the database and in its file together.
+    func setLocked(_ locked: Bool, _ record: SnapshotRecord, project: ProjectRecord, context: ModelContext) throws {
+        var snapshot = try loadSnapshot(projectID: project.id, snapshotID: record.id)
+        snapshot.isLocked = locked
+        try saveSnapshot(snapshot, projectID: project.id)
+        record.isLocked = locked
+        try save(project, context)
+    }
+
     // MARK: - Photos
 
     func savePhoto(

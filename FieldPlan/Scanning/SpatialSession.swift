@@ -55,6 +55,8 @@ final class SpatialSession: NSObject, ObservableObject {
     /// Delegate the recorder installs. Held so the session can be re-run
     /// without losing it.
     weak var recorderDelegate: ARSessionDelegate?
+    /// Watches for the phone finding its place again.
+    private var polling: Task<Void, Never>?
 
     // MARK: Lifecycle
 
@@ -64,7 +66,23 @@ final class SpatialSession: NSObject, ObservableObject {
         self.scanSessionID = scanSessionID
         self.mapsDirectory = mapsDirectory
         try? FileManager.default.createDirectory(at: mapsDirectory, withIntermediateDirectories: true)
-        if bestCheckpoint == nil { bestCheckpoint = Self.loadLatestCheckpoint(in: mapsDirectory) }
+    }
+
+    /// Resumes from a map saved earlier. Always an explicit choice: a map
+    /// left by some previous visit has its own coordinates, and picking it up
+    /// by default would put today's rooms in them.
+    func adopt(_ checkpoint: WorldMapCheckpoint) {
+        bestCheckpoint = checkpoint
+        savedOriginTransform = checkpoint.originAnchorTransform
+    }
+
+    /// Drops the current map: what is scanned from here on has nothing to do
+    /// with it.
+    func startFresh() {
+        polling?.cancel()
+        bestCheckpoint = nil
+        savedOriginTransform = nil
+        clearRelocalization()
     }
 
     /// A RoomPlan view bound to *our* session. This is the supported path
@@ -82,6 +100,11 @@ final class SpatialSession: NSObject, ObservableObject {
         }).isTrue else { return }
         let anchor = ARAnchor(name: WorldMapPolicy.originAnchorName, transform: matrix_identity_float4x4)
         arSession.add(anchor: anchor)
+    }
+
+    /// Whether the origin anchor is in the session right now.
+    var hasOriginAnchor: Bool {
+        arSession.currentFrame?.anchors.contains { $0.name == WorldMapPolicy.originAnchorName } ?? false
     }
 
     // MARK: World map checkpointing
@@ -153,12 +176,16 @@ final class SpatialSession: NSObject, ObservableObject {
 
     /// Metadata for every saved map, newest first, so the recovery screen can
     /// show where the owner was standing.
-    static func loadLatestCheckpoint(in directory: URL) -> WorldMapCheckpoint? {
+    static func loadCheckpoints(in directory: URL) -> [WorldMapCheckpoint] {
         let url = directory.appendingPathComponent("checkpoints.json")
         guard let data = try? Data(contentsOf: url),
               let all = try? ProjectArchive.decoder().decode([WorldMapCheckpoint].self, from: data)
-        else { return nil }
-        return all.max { $0.savedAt < $1.savedAt }
+        else { return [] }
+        return all.sorted { $0.savedAt > $1.savedAt }
+    }
+
+    static func loadLatestCheckpoint(in directory: URL) -> WorldMapCheckpoint? {
+        loadCheckpoints(in: directory).first
     }
 
     private func writeIndex(_ checkpoint: WorldMapCheckpoint, in directory: URL) {
@@ -215,7 +242,37 @@ final class SpatialSession: NSObject, ObservableObject {
         }
         arSession.run(configuration, options: [.resetTracking, .removeExistingAnchors])
         relocalization = .relocalizing
+        watchForRecovery(since: ProcessInfo.processInfo.systemUptime)
         AppLog.scan.info("Relocalization started from map \(checkpoint.id.uuidString, privacy: .public)")
+    }
+
+    /// Looks at the camera a few times a second until the phone recognises
+    /// where it is. This does not rely on the recorder: after a restart there
+    /// is no recorder yet, and with sensor recording off there never is one.
+    private func watchForRecovery(since started: TimeInterval) {
+        polling?.cancel()
+        polling = Task { [weak self] in
+            var normalSince: TimeInterval? = nil
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, !Task.isCancelled, self.relocalization == .relocalizing else { return }
+                // A frame from before the restart still says "tracking
+                // normally" — in the old coordinates.
+                guard let frame = self.arSession.currentFrame, frame.timestamp > started + 0.5,
+                      case .normal = frame.camera.trackingState else {
+                    normalSince = nil
+                    continue
+                }
+                let now = frame.timestamp
+                let since = normalSince ?? now
+                normalSince = since
+                // The saved anchor can arrive a moment after tracking does.
+                if self.hasOriginAnchor || now - since > 3 {
+                    _ = self.verifyRelocalization()
+                    return
+                }
+            }
+        }
     }
 
     /// Whether the restored session is in the same coordinate space as the
@@ -242,6 +299,7 @@ final class SpatialSession: NSObject, ObservableObject {
     /// Gives up on the resume and continues as a separate session that will
     /// need registering against the earlier rooms later.
     func abandonRelocalization() {
+        polling?.cancel()
         relocalization = .failed
         coordinatesDiverged = true
     }
@@ -258,9 +316,6 @@ final class SpatialSession: NSObject, ObservableObject {
     func update(tracking: TrackingQuality, mapping: WorldMappingQuality) {
         if trackingState != tracking { trackingState = tracking }
         if mappingState != mapping { mappingState = mapping }
-        if relocalization == .relocalizing, tracking == .normal {
-            _ = verifyRelocalization()
-        }
     }
 
     /// True while a new room must not be started.

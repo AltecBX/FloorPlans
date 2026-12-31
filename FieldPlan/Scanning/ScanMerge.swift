@@ -37,6 +37,10 @@ enum ScanMerge {
         /// Where this frame was put earlier, when rooms from it are already
         /// on the plan. More rooms then join them exactly.
         var placedAt: Vec2?
+        /// Height, in the scan's own coordinates, of the floor belonging to
+        /// `levelID`. Known once the frame has been placed; without it, the
+        /// first room scanned sets it.
+        var baseFloor: Double? = nil
     }
 
     struct Result: Sendable {
@@ -44,6 +48,7 @@ enum ScanMerge {
         var touchedLevelIDs: [UUID] = []
         var levelOfRoom: [UUID: UUID] = [:]
         var offsets: [UUID: Vec2] = [:]
+        var baseFloors: [UUID: Double] = [:]
         /// Things the owner should be told, in plain words.
         var notices: [String] = []
         var warnings: [String] = []
@@ -88,21 +93,27 @@ enum ScanMerge {
         guard let pickedIndex = levels.firstIndex(where: { $0.id == picked }) else { return [] }
         let groups = LevelAssignment.groupByFloor(frame.rooms)
         let baseIndex = groups.firstIndex { $0.rooms.contains { $0.id == frame.rooms[0].id } } ?? 0
+        let baseFloor = frame.baseFloor ?? groups[baseIndex].elevation
+        result.baseFloors[frame.id] = baseFloor
         let baseHeight = levels[pickedIndex].elevation ?? 0
         result.snapshot.levels[pickedIndex].elevation = baseHeight
 
         var placements: [Placement] = []
         for (index, group) in groups.enumerated() {
-            let height = baseHeight + (group.elevation - groups[baseIndex].elevation)
+            let rise = group.elevation - baseFloor
+            let height = baseHeight + rise
+            // Rooms added later may all be on another floor, in which case
+            // no group here belongs to the level the owner picked.
+            let isBase = frame.baseFloor == nil ? index == baseIndex : abs(rise) <= 1.2
             var levelID = picked
-            if index != baseIndex,
+            if !isBase,
                let waiting = emptyLevel(at: height, from: levels[pickedIndex], in: result.snapshot.levels) {
                 // The owner already added this floor and it is still empty.
                 levelID = waiting
                 if let i = result.snapshot.levels.firstIndex(where: { $0.id == waiting }) {
                     result.snapshot.levels[i].elevation = height
                 }
-            } else if index != baseIndex,
+            } else if !isBase,
                let assignment = LevelAssignment.assign(
                 elevation: height, selectedLevelID: picked, levels: result.snapshot.levels) {
                 if let created = assignment.createdLevel { result.snapshot.levels.append(created) }
@@ -111,7 +122,7 @@ enum ScanMerge {
             }
             placements.append(Placement(
                 levelID: levelID, rooms: group.rooms, scanElevation: group.elevation,
-                levelElevation: height, isBase: index == baseIndex))
+                levelElevation: height, isBase: isBase))
             for room in group.rooms { result.levelOfRoom[room.id] = levelID }
         }
         return placements
