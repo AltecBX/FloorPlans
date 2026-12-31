@@ -65,6 +65,56 @@ final class DimensionParserTests: XCTestCase {
     }
 }
 
+/// What gets typed standing in a doorway with one thumb.
+final class DimensionParserFieldEntryTests: XCTestCase {
+
+    private func inches(_ text: String) -> Double? {
+        DimensionParser.parseLength(text).map { $0 / UnitConstants.metersPerInch }
+    }
+
+    func testTheFootMarkCanBeLeftOut() {
+        XCTAssertEqual(inches("7 11 15/16\"") ?? 0, 7 * 12 + 11.9375, accuracy: 1e-9)
+        XCTAssertEqual(inches("12 6\"") ?? 0, 150, accuracy: 1e-9)
+        XCTAssertEqual(inches("8 0\"") ?? 0, 96, accuracy: 1e-9)
+        XCTAssertEqual(inches("7 11 7/8") ?? 0, 95.875, accuracy: 1e-9)
+        XCTAssertEqual(inches("0 6 1/2") ?? 0, 6.5, accuracy: 1e-9)
+        // A number and its fraction are still one number.
+        XCTAssertEqual(inches("6 1/2\"") ?? 0, 6.5, accuracy: 1e-9)
+        XCTAssertEqual(inches("3 1/2'") ?? 0, 42, accuracy: 1e-9)
+    }
+
+    func testEntriesWithTwoReadingsAreRefused() {
+        for text in ["5 6'", "6\" 5", "5' 6 3", "5' 6 3\"", "12' 6 5/8 3/8", "6 3/4 5", "1 2 3", "6\" 5'"] {
+            XCTAssertNil(DimensionParser.parseLength(text), text)
+        }
+    }
+
+    func testWordsAndSmartPunctuation() {
+        XCTAssertEqual(inches("66in") ?? 0, 66, accuracy: 1e-9)
+        XCTAssertEqual(inches("5ft 6in") ?? 0, 66, accuracy: 1e-9)
+        XCTAssertEqual(inches("5ft6") ?? 0, 66, accuracy: 1e-9)
+        XCTAssertEqual(inches("5' 6''") ?? 0, 66, accuracy: 1e-9)
+        XCTAssertEqual(inches("5\u{2018} 6\u{201C}") ?? 0, 66, accuracy: 1e-9)
+        XCTAssertEqual(inches("5\u{2032}\u{2013}6\u{00BD}\u{2033}") ?? 0, 66.5, accuracy: 1e-9)
+        XCTAssertEqual(inches("\u{2212}3'") ?? 0, -36, accuracy: 1e-9)
+        XCTAssertEqual(inches("5' 6\" 1/2") ?? 0, 66.5, accuracy: 1e-9)
+        XCTAssertNil(DimensionParser.parseLength("inf m"))
+    }
+
+    func testEverySixteenthSurvivesTheRoundTrip() {
+        for tick in -400...4800 {
+            let meters = Double(tick) / 16 * UnitConstants.metersPerInch
+            let text = UnitFormatter.feetInchesString(meters: meters, denominator: 16)
+            XCTAssertEqual(DimensionParser.parseLength(text) ?? .nan, meters, accuracy: 1e-9, text)
+        }
+    }
+
+    func testNothingIsNeverNegative() {
+        XCTAssertEqual(UnitFormatter.feetInchesString(meters: -0.0002, denominator: 8), "0\"")
+        XCTAssertEqual(UnitFormatter.feetInchesString(meters: -0.3048, denominator: 8), "-1' 0\"")
+    }
+}
+
 final class UnitFormatterTests: XCTestCase {
 
     func testFeetInchesBasic() {

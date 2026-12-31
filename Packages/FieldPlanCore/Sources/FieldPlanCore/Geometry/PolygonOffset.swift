@@ -63,6 +63,9 @@ public extension GeometryOps {
     }
 }
 
+/// Sine of the largest angle between a loop's edge and the wall it runs along.
+private let edgeAlignment = 0.35
+
 public extension GeometryCleaner {
 
     /// The room inside a loop of wall centerlines: each edge moves inward by
@@ -81,8 +84,11 @@ public extension GeometryCleaner {
         var any = false
         for i in 0..<n {
             let mid = ccw[i].midpoint(ccw[(i + 1) % n])
+            let direction = (ccw[(i + 1) % n] - ccw[i]).normalized
             var best: (wall: Wall, distance: Double)? = nil
-            for wall in walls {
+            // Only a wall running along the edge: a partition that ends at the
+            // middle of it is just as near, and the wrong thickness.
+            for wall in walls where abs(wall.direction.cross(direction)) < edgeAlignment {
                 let d = GeometryOps.distanceToSegment(mid, wall.start, wall.end)
                 if best == nil || d < best!.distance { best = (wall, d) }
             }
@@ -111,8 +117,11 @@ public extension GeometryCleaner {
         var any = false
         for i in 0..<n {
             let mid = ccw[i].midpoint(ccw[(i + 1) % n])
+            let direction = (ccw[(i + 1) % n] - ccw[i]).normalized
             var best: (wall: Wall, distance: Double)? = nil
-            for wall in walls {
+            // Only a wall running along the edge: a partition that ends at the
+            // middle of it is just as near, and the wrong thickness.
+            for wall in walls where abs(wall.direction.cross(direction)) < edgeAlignment {
                 let d = GeometryOps.distanceToSegment(mid, wall.start, wall.end)
                 if best == nil || d < best!.distance { best = (wall, d) }
             }

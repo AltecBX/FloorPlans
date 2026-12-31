@@ -189,6 +189,9 @@ public struct Wall: Codable, Hashable, Identifiable, Sendable {
     public var thicknessSource: ThicknessSource?
     /// What supports this wall: scanner confidence, mesh coverage, tracking.
     public var evidence: ElementEvidence?
+    /// The faces this wall was made from, as captured. Nil for drawn walls
+    /// and for scans made before faces were kept.
+    public var scannedFaces: [ScannedFace]?
 
     public init(
         id: UUID = UUID(),
@@ -203,7 +206,8 @@ public struct Wall: Codable, Hashable, Identifiable, Sendable {
         originalLength: Double? = nil,
         sourceScanID: UUID? = nil,
         thicknessSource: ThicknessSource? = nil,
-        evidence: ElementEvidence? = nil
+        evidence: ElementEvidence? = nil,
+        scannedFaces: [ScannedFace]? = nil
     ) {
         self.id = id
         self.start = start
@@ -218,6 +222,7 @@ public struct Wall: Codable, Hashable, Identifiable, Sendable {
         self.sourceScanID = sourceScanID
         self.thicknessSource = thicknessSource
         self.evidence = evidence
+        self.scannedFaces = scannedFaces
     }
 
     public var length: Double { start.distance(to: end) }
@@ -246,7 +251,8 @@ public struct Wall: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    public var grossArea: Double { length * height }
+    /// Length × height, less what a gable or a stair cuts off the rectangle.
+    public var grossArea: Double { length * height * profileFill }
     public var netArea: Double { max(0, grossArea - openingArea) }
 }
 
@@ -300,6 +306,10 @@ public struct RoomShape: Codable, Hashable, Identifiable, Sendable {
     public var sourceScanID: UUID?
     public var changeStatus: ChangeStatus
     public var evidence: ElementEvidence?
+    /// Outlines standing inside `polygon` that are not this room's floor: a
+    /// closet or stair core in the middle of an open plan, to its outside
+    /// faces. Nil when there are none.
+    public var holes: [[Vec2]]?
 
     public init(
         id: UUID = UUID(),
@@ -311,7 +321,8 @@ public struct RoomShape: Codable, Hashable, Identifiable, Sendable {
         wallIDs: [UUID] = [],
         sourceScanID: UUID? = nil,
         changeStatus: ChangeStatus = .existing,
-        evidence: ElementEvidence? = nil
+        evidence: ElementEvidence? = nil,
+        holes: [[Vec2]]? = nil
     ) {
         self.id = id
         self.name = name
@@ -323,11 +334,15 @@ public struct RoomShape: Codable, Hashable, Identifiable, Sendable {
         self.sourceScanID = sourceScanID
         self.changeStatus = changeStatus
         self.evidence = evidence
+        self.holes = holes
     }
 
-    public var floorArea: Double { GeometryOps.area(polygon) }
+    /// Floor inside the outline, less anything standing in it.
+    public var floorArea: Double {
+        max(0, GeometryOps.area(polygon) - (holes ?? []).reduce(0) { $0 + GeometryOps.area($1) })
+    }
     public var perimeter: Double { GeometryOps.perimeter(polygon) }
-    public var labelPoint: Vec2 { GeometryOps.interiorLabelPoint(polygon) }
+    public var labelPoint: Vec2 { GeometryOps.interiorLabelPoint(polygon, avoiding: holes ?? []) }
     public var bounds: Rect2 { Rect2(containing: polygon) }
 }
 
@@ -503,6 +518,9 @@ public struct LevelGeometry: Codable, Hashable, Identifiable, Sendable {
     public var elevation: Double?
     /// Sensor sessions that contributed to this level.
     public var scanSessionIDs: [UUID]?
+    /// What the last scans could not settle, for the owner to look at. Nil
+    /// when there is nothing.
+    public var scanWarnings: [ScanWarning]?
 
     public init(
         id: UUID = UUID(),
@@ -514,7 +532,8 @@ public struct LevelGeometry: Codable, Hashable, Identifiable, Sendable {
         annotations: [PlanAnnotation] = [],
         northAngle: Double? = nil,
         elevation: Double? = nil,
-        scanSessionIDs: [UUID]? = nil
+        scanSessionIDs: [UUID]? = nil,
+        scanWarnings: [ScanWarning]? = nil
     ) {
         self.id = id
         self.name = name
@@ -526,6 +545,7 @@ public struct LevelGeometry: Codable, Hashable, Identifiable, Sendable {
         self.northAngle = northAngle
         self.elevation = elevation
         self.scanSessionIDs = scanSessionIDs
+        self.scanWarnings = scanWarnings
     }
 
     public func wall(withID id: UUID) -> Wall? {
@@ -540,7 +560,9 @@ public struct LevelGeometry: Codable, Hashable, Identifiable, Sendable {
     /// geometric matching against the room polygon edges.
     public func walls(for room: RoomShape, tolerance: Double = 0.25) -> [Wall] {
         if !room.wallIDs.isEmpty {
-            let byID = Dictionary(uniqueKeysWithValues: walls.map { ($0.id, $0) })
+            // Two walls with one id is a fault, but not one to crash the
+            // whole project over; the first is the one everything else finds.
+            let byID = Dictionary(walls.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let resolved = room.wallIDs.compactMap { byID[$0] }
             if !resolved.isEmpty { return resolved }
         }

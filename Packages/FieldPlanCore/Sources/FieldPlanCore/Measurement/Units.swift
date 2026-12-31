@@ -175,13 +175,14 @@ public struct UnitFormatter: Sendable {
     /// Renders meters as feet + fractional inches with carry handling.
     /// `denominator` is the fraction denominator (1, 2, 4, 8, 16).
     public static func feetInchesString(meters: Double, denominator: Int) -> String {
-        let sign = meters < 0 ? "-" : ""
         let totalInches = abs(meters) / UnitConstants.metersPerInch
         let denom = max(1, denominator)
 
         // Round to the nearest 1/denom inch. The rounded tick count already
         // carries fractions into whole inches and inches into feet.
         let ticks = Int((totalInches * Double(denom)).rounded())
+        // Something that rounds to nothing is 0", not -0".
+        let sign = meters < 0 && ticks > 0 ? "-" : ""
         let wholeInches = ticks / denom
         let numerator = max(0, ticks - wholeInches * denom)
 
@@ -223,6 +224,7 @@ public struct UnitFormatter: Sendable {
 ///   12' 6"         -> 12 ft 6 in
 ///   12'6"          -> 12 ft 6 in
 ///   12 6           -> 12 ft 6 in (bare two numbers = feet + inches)
+///   12 6"          -> 12 ft 6 in (the foot mark is the one people skip)
 ///   12' 6 1/2"     -> 12 ft 6.5 in
 ///   6 3/8"         -> 6.375 in
 ///   84"            -> 84 in
@@ -232,6 +234,9 @@ public struct UnitFormatter: Sendable {
 ///   12.5'          -> 12.5 ft
 ///   2.5m / 250cm / 320 mm -> metric
 ///   12             -> 12 feet (bare single number defaults to feet)
+///
+/// Anything with two readings (`5 6'`, `6" 5`) is refused rather than guessed:
+/// a red field costs a second, a wrong dimension costs a cabinet.
 public enum DimensionParser {
 
     public enum ParseError: Error, Equatable {
@@ -248,14 +253,22 @@ public enum DimensionParser {
         let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { throw ParseError.empty }
 
-        // Normalize typographic quotes and unicode fractions.
-        var s = raw
-            .replacingOccurrences(of: "\u{2019}", with: "'")  // ’
-            .replacingOccurrences(of: "\u{2032}", with: "'")  // ′
-            .replacingOccurrences(of: "\u{201D}", with: "\"") // ”
-            .replacingOccurrences(of: "\u{2033}", with: "\"") // ″
-            .replacingOccurrences(of: "\u{2044}", with: "/")  // fraction slash
-            .lowercased()
+        // Normalize what the iPhone keyboard's smart punctuation produces, in
+        // either direction: it opens a quote after a space, so `5' 6"` can
+        // arrive with a left-hand mark.
+        var s = raw.lowercased()
+        for mark in ["\u{2018}", "\u{2019}", "\u{2032}", "\u{00B4}", "`"] {
+            s = s.replacingOccurrences(of: mark, with: "'")
+        }
+        for mark in ["\u{201C}", "\u{201D}", "\u{2033}"] {
+            s = s.replacingOccurrences(of: mark, with: "\"")
+        }
+        for dash in ["\u{2212}", "\u{2010}", "\u{2011}", "\u{2013}", "\u{2014}"] {
+            s = s.replacingOccurrences(of: dash, with: "-")
+        }
+        s = s.replacingOccurrences(of: "\u{2044}", with: "/")   // fraction slash
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "''", with: "\"")          // two feet marks typed for inches
         let unicodeFractions: [String: String] = [
             "\u{00BD}": " 1/2", "\u{00BC}": " 1/4", "\u{00BE}": " 3/4",
             "\u{215B}": " 1/8", "\u{215C}": " 3/8", "\u{215D}": " 5/8", "\u{215E}": " 7/8",
@@ -279,18 +292,10 @@ public enum DimensionParser {
             return negative ? -meters : meters
         }
 
-        // Word units.
-        s = s
-            .replacingOccurrences(of: "feet", with: "'")
-            .replacingOccurrences(of: "foot", with: "'")
-            .replacingOccurrences(of: "ft.", with: "'")
-            .replacingOccurrences(of: "ft", with: "'")
-            .replacingOccurrences(of: "inches", with: "\"")
-            .replacingOccurrences(of: "inch", with: "\"")
-            .replacingOccurrences(of: "in.", with: "\"")
-            // Do NOT blanket-replace "in" (would corrupt nothing here since
-            // digits/fractions only, but keep it safe):
-            .replacingOccurrences(of: " in", with: "\"")
+        // Word units. Only digits, fractions and marks may remain once these
+        // are gone, so a bare "in" cannot damage anything else.
+        for word in ["feet", "foot", "ft.", "ft"] { s = s.replacingOccurrences(of: word, with: "'") }
+        for word in ["inches", "inch", "in.", "in"] { s = s.replacingOccurrences(of: word, with: "\"") }
 
         let meters = try parseImperial(s)
         guard meters.isFinite else { throw ParseError.invalid(raw) }
@@ -304,7 +309,8 @@ public enum DimensionParser {
         func number(dropping suffix: String) -> Double? {
             guard compact.hasSuffix(suffix) else { return nil }
             let body = String(compact.dropLast(suffix.count))
-            guard !body.isEmpty else { return nil }
+            // Digits only: Double() would also take "inf" and "nan".
+            guard !body.isEmpty, body.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }) else { return nil }
             return Double(body)
         }
         if let mm = number(dropping: "mm") { return mm / 1000 }
@@ -379,88 +385,95 @@ public enum DimensionParser {
 
         guard !tokens.isEmpty else { throw ParseError.empty }
 
-        // Interpret token stream.
+        // Interpret token stream. Values wait here until a mark (or the end)
+        // says what they are.
         var feet: Double? = nil
-        var inches: Double = 0
-        var sawInchesComponent = false
+        var inches: Double? = nil
+        var inchesHaveFraction = false
+        var pending: [(value: Double, isFraction: Bool)] = []
 
-        // Pending numeric values not yet assigned to a unit.
-        var pending: [Double] = []
-        var pendingHasFraction = false
-
-        func flushPendingAsInches() {
-            guard !pending.isEmpty else { return }
-            inches += pending.reduce(0, +)
-            sawInchesComponent = true
-            pending.removeAll()
-            pendingHasFraction = false
+        /// One measurement: a number, a fraction, or a number and a fraction.
+        /// Two numbers in a row are two measurements, never a sum.
+        func single(_ values: [(value: Double, isFraction: Bool)]) -> Double? {
+            switch values.map(\.isFraction) {
+            case [false], [true]: return values[0].value
+            case [false, true]: return values[0].value + values[1].value
+            default: return nil
+            }
+        }
+        /// Whole feet followed by inches with no foot mark between them.
+        func feetThenInches() -> (feet: Double, inches: Double)? {
+            guard pending.count >= 2, let first = pending.first, !first.isFraction,
+                  first.value == first.value.rounded(), !pending[1].isFraction,
+                  let rest = single(Array(pending.dropFirst())) else { return nil }
+            return (first.value, rest)
         }
 
         for token in tokens {
             switch token {
             case .number(let n):
-                pending.append(n)
+                pending.append((n, false))
             case .fraction(let f):
-                pending.append(f)
-                pendingHasFraction = true
+                pending.append((f, true))
             case .feetMark:
-                // Everything pending becomes feet (e.g. "12'").
-                guard !pending.isEmpty, feet == nil else {
+                // "5 6'" could be 5'-6" or a slip; it is not eleven feet.
+                guard feet == nil, inches == nil, let value = single(pending) else {
                     throw ParseError.invalid(input)
                 }
-                feet = pending.reduce(0, +)
+                feet = value
                 pending.removeAll()
-                pendingHasFraction = false
             case .inchMark:
-                // Everything pending becomes inches (e.g. "6 1/2\"").
                 if pending.isEmpty {
-                    // A dangling inch mark after already-flushed values is
-                    // harmless (e.g. quote repeated); otherwise invalid.
-                    if !sawInchesComponent { throw ParseError.invalid(input) }
+                    // A repeated mark after the inches is harmless.
+                    guard inches != nil else { throw ParseError.invalid(input) }
+                } else if inches != nil {
+                    // `5' 6" 1/2"`: the fraction trailing its own inches.
+                    guard !inchesHaveFraction, pending.count == 1, pending[0].isFraction else {
+                        throw ParseError.invalid(input)
+                    }
+                    inches! += pending[0].value
+                    inchesHaveFraction = true
+                } else if let value = single(pending) {
+                    inches = value
+                    inchesHaveFraction = pending.contains(where: \.isFraction)
+                } else if feet == nil, let both = feetThenInches() {
+                    // `12 6"` and `7 11 15/16"`.
+                    feet = both.feet
+                    inches = both.inches
+                    inchesHaveFraction = pending.contains(where: \.isFraction)
                 } else {
-                    flushPendingAsInches()
+                    throw ParseError.invalid(input)
                 }
+                pending.removeAll()
             }
         }
 
         // Leftover values with no unit mark.
         if !pending.isEmpty {
-            if feet != nil {
-                // "12' 6" (no inch mark) -> pending is inches
-                flushPendingAsInches()
-            } else {
-                if pending.count == 1 && !pendingHasFraction {
-                    // Bare single number defaults to feet.
-                    feet = pending[0]
-                    pending.removeAll()
-                } else if pending.count >= 2 && !pendingHasFraction {
-                    // "12 6" -> feet + inches; "12 6 1/2" handled below
-                    feet = pending[0]
-                    inches += pending.dropFirst().reduce(0, +)
-                    sawInchesComponent = true
-                    pending.removeAll()
-                } else if pendingHasFraction {
-                    if pending.count >= 2, pending[0] >= 1,
-                       pending[0].truncatingRemainder(dividingBy: 1) == 0,
-                       pending.count >= 3 {
-                        // "12 6 1/2" -> 12 ft, 6.5 in
-                        feet = pending[0]
-                        inches += pending.dropFirst().reduce(0, +)
-                    } else {
-                        // "6 3/8" or "3/8" -> inches
-                        inches += pending.reduce(0, +)
-                    }
-                    sawInchesComponent = true
-                    pending.removeAll()
+            if inches != nil {
+                guard !inchesHaveFraction, pending.count == 1, pending[0].isFraction else {
+                    throw ParseError.invalid(input)
                 }
+                inches! += pending[0].value
+            } else if feet != nil {
+                // "12' 6" (no inch mark): what follows the feet is inches.
+                guard let value = single(pending) else { throw ParseError.invalid(input) }
+                inches = value
+            } else if pending.count == 1, !pending[0].isFraction {
+                // Bare single number defaults to feet.
+                feet = pending[0].value
+            } else if let value = single(pending) {
+                // "6 3/8" or "3/8": nobody writes feet that way.
+                inches = value
+            } else if let both = feetThenInches() {
+                feet = both.feet
+                inches = both.inches
+            } else {
+                throw ParseError.invalid(input)
             }
         }
 
-        let totalMeters = (feet ?? 0) * UnitConstants.metersPerFoot
-            + inches * UnitConstants.metersPerInch
-        if feet == nil && !sawInchesComponent {
-            throw ParseError.invalid(input)
-        }
-        return totalMeters
+        guard feet != nil || inches != nil else { throw ParseError.invalid(input) }
+        return (feet ?? 0) * UnitConstants.metersPerFoot + (inches ?? 0) * UnitConstants.metersPerInch
     }
 }

@@ -288,96 +288,6 @@ public enum ScanConversion {
         return nil
     }
 
-    /// Splits a captured space into the rooms it actually contains.
-    ///
-    /// RoomPlan merges a continuous walk into ONE captured room: scanning a
-    /// living room, hallway, bathroom and kitchen in a single pass arrives as
-    /// one 400-sq-ft space, classified from every object at once — which is why
-    /// the whole apartment came back labelled "Living Room".
-    ///
-    /// The rooms are in the geometry, though. The wall graph's interior faces
-    /// *are* the enclosed spaces, so each face becomes a room and is typed from
-    /// the fixtures standing inside that face: a toilet makes a bathroom, a
-    /// range makes a kitchen. Fixtures are reassigned to the room that contains
-    /// them so per-room quantities follow.
-    ///
-    /// Conservative by design: if the walls do not close into more faces than
-    /// there are rooms already (a single room, or a scan with gaps), the level
-    /// is returned untouched rather than losing rooms to a failed detection.
-    public static func splitIntoRooms(
-        _ level: LevelGeometry,
-        hints: [RoomSectionHint] = [],
-        minimumArea: Double = 0.8
-    ) -> LevelGeometry {
-        // Partitions meet exterior walls mid-span, so the walls have to be cut
-        // at those junctions before the graph can see the enclosed spaces.
-        let planar = GeometryCleaner.splitAtJunctions(level.walls)
-        let faces = WallGraph(walls: planar).interiorFaces(minArea: minimumArea)
-        guard faces.count > level.rooms.count else { return level }
-
-        var result = level
-        var rooms: [RoomShape] = []
-        for face in faces {
-            // The face runs along wall centerlines; the room is the space
-            // inside the wall faces.
-            let interior = GeometryCleaner.interiorPolygon(fromCenterlineLoop: face, walls: planar)
-            let contained = level.fixtures.filter { GeometryOps.polygonContains(face, $0.center) }
-            let area = GeometryOps.area(interior)
-
-            // Walls bounding this face, and the ceiling height they agree on.
-            let bounding = level.walls.filter {
-                GeometryOps.distanceToPolygonBoundary(face, $0.midpoint) <= $0.thickness / 2 + 0.10
-            }
-            let heights = bounding.map(\.height).sorted()
-
-            // Ways into this space: doors and cased openings sitting on its
-            // own boundary. Two or more mean it is walked through.
-            let doorways = bounding.reduce(0) { total, wall in
-                total + wall.openings.filter { opening in
-                    guard opening.kind != .window else { return false }
-                    let at = wall.point(atOffset: opening.centerOffset)
-                    return GeometryOps.distanceToPolygonBoundary(face, at) <= wall.thickness / 2 + 0.10
-                }.count
-            }
-            let extents = GeometryOps.orientedExtents(interior)
-            let narrowness = extents.map { $0.depth > 1e-6 ? $0.width / $0.depth : 1 }
-
-            let fixtureType = inferRoomType(
-                objectNames: contained.map { $0.category.rawValue },
-                floorArea: area,
-                doorwayCount: doorways,
-                narrowness: narrowness)
-            // The scanner's own section label for this face, when it put one
-            // inside it.
-            let hintType = hints.first { GeometryOps.polygonContains(face, $0.center) }?.type
-            let type = resolvedRoomType(fixture: fixtureType, hint: hintType)
-            // Carry provenance from whichever scanned room covered this face.
-            let origin = level.rooms.first { GeometryOps.polygonContains($0.polygon, GeometryOps.centroid(face)) }
-
-            rooms.append(RoomShape(
-                // Empty name: `merge` numbers them once every type is known.
-                name: "",
-                type: type,
-                polygon: interior,
-                ceilingHeight: heights.isEmpty ? origin?.ceilingHeight : heights[heights.count / 2],
-                ceilingHeightSource: origin?.ceilingHeightSource ?? .lidarScanned,
-                wallIDs: bounding.map(\.id),
-                sourceScanID: origin?.sourceScanID,
-                changeStatus: .existing))
-        }
-
-        result.rooms = rooms
-        for index in result.fixtures.indices {
-            let center = result.fixtures[index].center
-            // A fixture against a wall may sit inside the wall's half
-            // thickness; the nearest room within that band still owns it.
-            result.fixtures[index].roomID = rooms.first { GeometryOps.polygonContains($0.polygon, center) }?.id
-                ?? rooms.min { GeometryOps.distanceToPolygonBoundary($0.polygon, center) < GeometryOps.distanceToPolygonBoundary($1.polygon, center) }
-                    .flatMap { GeometryOps.distanceToPolygonBoundary($0.polygon, center) <= 0.2 ? $0.id : nil }
-        }
-        return result
-    }
-
     /// Combines fixture inference with the scanner's section label. A wet room
     /// or kitchen is decided by its fixtures — a toilet is not a guess — while
     /// living, dining and bedroom labels from the scanner beat weak fixture
@@ -412,14 +322,23 @@ public enum ScanConversion {
         /// Scanner section labels, used to type the rooms recovered by
         /// `splitIntoRooms`.
         public var sectionHints: [RoomSectionHint] = []
+        /// The notes worth showing the owner, with where to look. `merge`
+        /// stores them on the level.
+        public var issues: [ScanWarning] = []
 
         public init(rooms: [RoomShape] = [], walls: [Wall] = [], fixtures: [FixtureItem] = [],
-                    warnings: [String] = [], sectionHints: [RoomSectionHint] = []) {
+                    warnings: [String] = [], sectionHints: [RoomSectionHint] = [], issues: [ScanWarning] = []) {
             self.rooms = rooms
             self.walls = walls
             self.fixtures = fixtures
             self.warnings = warnings
             self.sectionHints = sectionHints
+            self.issues = issues
+        }
+
+        mutating func report(_ issue: ScanWarning) {
+            issues.append(issue)
+            warnings.append(issue.message)
         }
     }
 
@@ -430,8 +349,17 @@ public enum ScanConversion {
     /// room) are deduplicated; both rooms then reference the surviving wall.
     public static func convert(rooms scannedRooms: [ScannedRoomDTO]) -> ConversionResult {
         var result = ConversionResult()
+        let formatter = UnitFormatter()
 
         for scanned in scannedRooms {
+            if scanned.splitByStory().count > 1 {
+                // `LevelAssignment.groupByFloor` separates these before they
+                // get here; converted directly there is only one plan to use.
+                result.report(ScanWarning(
+                    kind: .multipleStories,
+                    message: "\(scanned.suggestedName ?? "A capture") covers more than one story and was drawn on one level.",
+                    scanID: scanned.id))
+            }
             let wallSurfaces = scanned.surfaces.filter { $0.kind == .wall }
             let floorSurfaces = scanned.surfaces.filter { $0.kind == .floor }
             let openingSurfaces = scanned.surfaces.filter {
@@ -461,7 +389,13 @@ public enum ScanConversion {
                 let thicknessSource: ThicknessSource = surface.thickness == nil ? .assumed : .measured
 
                 if surface.curve != nil {
-                    if let arc = curvedWallSegments(surface, floorOutline: floorOutline) {
+                    // A door in the curve is flat: the wall gets a straight
+                    // piece as wide as the door, not the door a trim to fit.
+                    let inCurve = openingSurfaces.filter { opening in
+                        opening.parentID == surface.id
+                            || !wallSurfaces.contains { $0.id == opening.parentID }
+                    }.map { (center: $0.center.planProjection, width: $0.width) }
+                    if let arc = curvedWallSegments(surface, floorOutline: floorOutline, openings: inCurve) {
                         var ids: [UUID] = []
                         for (index, segment) in arc.enumerated() {
                             let wall = Wall(
@@ -475,7 +409,10 @@ public enum ScanConversion {
                                 source: .lidarScanned,
                                 confidence: surface.captureConfidence,
                                 sourceScanID: scanned.id,
-                                thicknessSource: thicknessSource)
+                                thicknessSource: thicknessSource,
+                                scannedFaces: [ScannedFace(
+                                    surfaceID: surface.id, scanID: scanned.id, start: segment.start, end: segment.end,
+                                    height: max(surface.height, 0.1), confidence: surface.captureConfidence)])
                             roomWalls.append(wall)
                             ids.append(wall.id)
                         }
@@ -487,18 +424,31 @@ public enum ScanConversion {
 
                 let centerPlan = surface.center.planProjection
                 let half = axisPlan * (surface.width / 2)
+                let height = max(surface.height, 0.1)
+                let area = profileArea(of: surface)
+                if let area {
+                    result.report(ScanWarning(
+                        kind: .nonRectangularWall,
+                        message: "A wall is not a rectangle: \(formatter.length(height)) at its tallest, "
+                            + "covering \(formatter.area(area)) of \(formatter.area(surface.width * height)). "
+                            + "The plan shows the tallest height.",
+                        scanID: scanned.id, elementID: surface.id, location: centerPlan, area: area))
+                }
                 let wall = Wall(
                     id: surface.id,
                     start: centerPlan - half,
                     end: centerPlan + half,
-                    height: max(surface.height, 0.1),
+                    height: height,
                     thickness: thickness,
                     openings: [],
                     changeStatus: .existing,
                     source: .lidarScanned,
                     confidence: surface.captureConfidence,
                     sourceScanID: scanned.id,
-                    thicknessSource: thicknessSource
+                    thicknessSource: thicknessSource,
+                    scannedFaces: [ScannedFace(
+                        surfaceID: surface.id, scanID: scanned.id, start: centerPlan - half, end: centerPlan + half,
+                        height: height, area: area, confidence: surface.captureConfidence)]
                 )
                 roomWalls.append(wall)
             }
@@ -548,14 +498,21 @@ public enum ScanConversion {
 
                 let wall = roomWalls[host]
                 let along = (openingPlanCenter - wall.start).dot(wall.direction)
-                let sill = kind == .window
-                    ? max(0, (surface.center.y - surface.height / 2) - floorY)
-                    : 0
+                // A door reaches the floor. An opening may be a doorway or a
+                // pass-through over a counter; a few inches is the scanner's
+                // idea of the floor, more than that is a sill.
+                let bottom = max(0, (surface.center.y - surface.height / 2) - floorY)
+                let sill: Double
+                switch kind {
+                case .door: sill = 0
+                case .window: sill = bottom
+                case .opening: sill = bottom < 0.10 ? 0 : bottom
+                }
                 let opening = WallOpening(
                     id: surface.id,
                     kind: kind,
-                    centerOffset: min(max(along, surface.width / 2), max(surface.width / 2, wall.length - surface.width / 2)),
-                    width: min(surface.width, wall.length),
+                    centerOffset: WallAssembly.center(along, width: surface.width, in: wall.length),
+                    width: surface.width,
                     height: surface.height,
                     sillHeight: sill,
                     // A scan sees the hole, never the hinges: leaving this nil
@@ -582,7 +539,10 @@ public enum ScanConversion {
                 polygon = GeometryCleaner.loopPolygon(from: roomWalls, tolerance: 0.35) ?? []
             }
             if polygon.count < 3, !roomWalls.isEmpty {
-                result.warnings.append("Room boundary for \(scanned.suggestedName ?? "a scanned room") did not close; review in the editor.")
+                result.report(ScanWarning(
+                    kind: .boundaryNotClosed,
+                    message: "Room boundary for \(scanned.suggestedName ?? "a scanned room") did not close; review in the editor.",
+                    scanID: scanned.id, location: roomWalls[0].midpoint))
             }
 
             // Ceiling height from wall heights (median resists outliers).
@@ -671,51 +631,48 @@ public enum ScanConversion {
         let assembled = WallAssembly.assemble(walls: result.walls, rooms: result.rooms)
         result.walls = assembled.walls
         for r in result.rooms.indices {
-            var seen = Set<UUID>()
-            result.rooms[r].wallIDs = result.rooms[r].wallIDs
-                .map { assembled.replaced[$0] ?? $0 }
-                .filter { seen.insert($0).inserted }
+            result.rooms[r].wallIDs = assembled.current(result.rooms[r].wallIDs)
         }
-        return result
-    }
-
-    /// Merges a conversion result into an existing level, keeping previously
-    /// captured rooms. Rooms re-scanned (same scan ID) are replaced.
-    public static func merge(_ conversion: ConversionResult, into level: LevelGeometry) -> LevelGeometry {
-        var result = level
-        let newRoomIDs = Set(conversion.rooms.map(\.id))
-        // Drop replaced rooms and their walls/fixtures.
-        let replacedWallIDs = Set(result.rooms.filter { newRoomIDs.contains($0.id) }.flatMap(\.wallIDs))
-        result.rooms.removeAll { newRoomIDs.contains($0.id) }
-        result.walls.removeAll { replacedWallIDs.contains($0.id) }
-        let newFixtureRoomIDs = newRoomIDs
-        result.fixtures.removeAll { f in
-            guard let rid = f.roomID else { return false }
-            return newFixtureRoomIDs.contains(rid) && f.source == .lidarScanned
-        }
-        result.rooms.append(contentsOf: conversion.rooms)
-        result.walls.append(contentsOf: conversion.walls)
-        result.fixtures.append(contentsOf: conversion.fixtures)
-
-        // A single capture usually covers several rooms; recover them from the
-        // wall graph so each is typed and named on its own fixtures and the
-        // scanner's section labels.
-        result = splitIntoRooms(result, hints: conversion.sectionHints)
-
-        // Base cabinets that continue each other become one run; a run with
-        // no wall behind it is an island.
-        result.fixtures = FixtureCleanup.mergeCabinetRuns(result.fixtures, walls: result.walls)
-
-        // Auto-name rooms captured without a user-entered name, numbering
-        // duplicates per level: Bedroom, Bedroom 2, Bathroom, …
-        for i in result.rooms.indices where result.rooms[i].name.isEmpty {
-            let taken = Set(result.rooms.filter { !$0.name.isEmpty }.map(\.name))
-            result.rooms[i].name = autoName(for: result.rooms[i].type, avoiding: taken)
+        for wall in result.walls {
+            for opening in wall.openings where opening.width > wall.length + 0.01 {
+                result.report(ScanWarning(
+                    kind: .openingWiderThanWall,
+                    message: "A \(opening.kind.displayName.lowercased()) was measured \(formatter.length(opening.width)) wide "
+                        + "in a piece of wall only \(formatter.length(wall.length)) long. Check both.",
+                    scanID: wall.sourceScanID, elementID: opening.id, location: wall.midpoint))
+            }
         }
         return result
     }
 
     // MARK: - Internals
+
+    /// Area of a wall whose scanned outline is not a rectangle, nil when it
+    /// is one. Measured from the foot of the wall up to its top edge, so a
+    /// doorway notched out of the outline is not taken off here as well as
+    /// with the openings.
+    static func profileArea(of surface: ScannedSurfaceDTO) -> Double? {
+        let axis = surface.xAxis.normalized
+        let corners = surface.polygonCorners.map { ($0 - surface.center).dot(axis) }
+        let heights = surface.polygonCorners.map(\.y)
+        guard corners.count >= 3, let foot = heights.min() else { return nil }
+        let stops = corners.sorted()
+        var area = 0.0
+        for (from, to) in zip(stops, stops.dropFirst()) where to - from > 1e-9 {
+            let x = (from + to) / 2
+            var top = foot
+            for i in corners.indices {
+                let j = (i + 1) % corners.count
+                let lo = min(corners[i], corners[j]), hi = max(corners[i], corners[j])
+                guard hi - lo > 1e-9, x >= lo, x <= hi else { continue }
+                let t = (x - corners[i]) / (corners[j] - corners[i])
+                top = max(top, heights[i] + (heights[j] - heights[i]) * t)
+            }
+            area += (top - foot) * (to - from)
+        }
+        let rectangle = surface.width * max(surface.height, 0.1)
+        return area > 0 && area < rectangle * 0.97 ? area : nil
+    }
 
     /// Projects a world direction onto the plan plane (drops Y, flips Z).
     static func planDirection(_ v: Vec3) -> Vec2 {
@@ -736,10 +693,14 @@ public enum ScanConversion {
     /// land near the ends of the surface's own chord, and when the scanner's
     /// floor outline is available it decides which way the wall bulges (the
     /// mirrored arc has the same ends, so the ends alone cannot tell).
+    ///
+    /// Each opening in the curve gets one straight segment as wide as it is;
+    /// the segments between follow the arc.
     static func curvedWallSegments(
         _ surface: ScannedSurfaceDTO,
         floorOutline: [Vec2],
-        segmentLength: Double = 0.4
+        segmentLength: Double = 0.4,
+        openings: [(center: Vec2, width: Double)] = []
     ) -> [ArcSegment]? {
         guard let curve = surface.curve, let t = surface.transform, t.count == 16,
               curve.radius > 0.05 else { return nil }
@@ -752,14 +713,11 @@ public enum ScanConversion {
                 Double(t[1]) * local.x + Double(t[5]) * local.y + Double(t[9]) * local.z + Double(t[13]),
                 Double(t[2]) * local.x + Double(t[6]) * local.y + Double(t[10]) * local.z + Double(t[14]))
         }
-        let arcLength = abs(sweep) * curve.radius
-        let count = max(2, min(32, Int((arcLength / segmentLength).rounded(.up))))
-        var points: [Vec2] = []
-        for i in 0...count {
-            let angle = curve.startAngle + sweep * Double(i) / Double(count)
-            let local = Vec3(curve.center.x + curve.radius * cos(angle), 0,
-                             curve.center.y + curve.radius * sin(angle))
-            points.append(world(local).planProjection)
+        /// The arc in plan, from 0 at its start to 1 at its end.
+        func onArc(_ t: Double) -> Vec2 {
+            let angle = curve.startAngle + sweep * t
+            return world(Vec3(curve.center.x + curve.radius * cos(angle), 0,
+                              curve.center.y + curve.radius * sin(angle))).planProjection
         }
 
         // The arc's ends must be the chord's ends.
@@ -769,22 +727,59 @@ public enum ScanConversion {
         let chordA = centerPlan - half
         let chordB = centerPlan + half
         let tolerance = max(0.5, surface.width * 0.3)
-        guard let first = points.first, let last = points.last else { return nil }
+        let first = onArc(0)
+        let last = onArc(1)
         let forward = first.distance(to: chordA) <= tolerance && last.distance(to: chordB) <= tolerance
         let backward = first.distance(to: chordB) <= tolerance && last.distance(to: chordA) <= tolerance
         guard forward || backward else { return nil }
 
         // Bulge direction from the floor outline when there is one.
+        let chordDir = (chordB - chordA).normalized
+        var isMirrored = false
         if floorOutline.count >= 6 {
-            let mid = points[points.count / 2]
-            let chordDir = (chordB - chordA).normalized
+            let mid = onArc(0.5)
             let mirrored = mirror(mid, acrossLineThrough: chordA, direction: chordDir)
             let asIs = GeometryOps.distanceToPolygonBoundary(floorOutline, mid)
             let flipped = GeometryOps.distanceToPolygonBoundary(floorOutline, mirrored)
-            if flipped + 0.05 < asIs {
-                points = points.map { mirror($0, acrossLineThrough: chordA, direction: chordDir) }
-            }
+            isMirrored = flipped + 0.05 < asIs
         }
+        func point(_ t: Double) -> Vec2 {
+            isMirrored ? mirror(onArc(t), acrossLineThrough: chordA, direction: chordDir) : onArc(t)
+        }
+
+        // Straight pieces for the openings, in order, none over another.
+        let arcLength = abs(sweep) * curve.radius
+        var flats: [(from: Double, to: Double)] = []
+        for opening in openings {
+            let samples = (0...200).map { Double($0) / 200 }
+            guard let middle = samples.min(by: {
+                point($0).distance(to: opening.center) < point($1).distance(to: opening.center)
+            }), point(middle).distance(to: opening.center) <= 0.5 else { continue }
+            let half = asin(min(1, (opening.width / 2 + 0.01) / curve.radius)) / abs(sweep)
+            // Slid along, not cut short, when it is close to an end.
+            let from = max(0, min(middle - half, 1 - 2 * half))
+            flats.append((from, min(1, from + 2 * half)))
+        }
+        flats.sort { $0.from < $1.from }
+        for i in flats.indices.dropFirst() where flats[i].from < flats[i - 1].to {
+            let shared = (flats[i].from + flats[i - 1].to) / 2
+            flats[i - 1].to = shared
+            flats[i].from = shared
+        }
+
+        var points = [point(0)]
+        func follow(from: Double, to: Double) {
+            guard to - from > 1e-6 else { return }
+            let count = max(flats.isEmpty ? 2 : 1, min(32, Int((arcLength * (to - from) / segmentLength).rounded(.up))))
+            for i in 1...count { points.append(point(from + (to - from) * Double(i) / Double(count))) }
+        }
+        var reached = 0.0
+        for flat in flats {
+            follow(from: reached, to: flat.from)
+            points.append(point(flat.to))
+            reached = flat.to
+        }
+        follow(from: reached, to: 1)
         return zip(points, points.dropFirst()).map { ArcSegment(start: $0, end: $1) }
     }
 

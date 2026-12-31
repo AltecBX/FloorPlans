@@ -274,7 +274,8 @@ public enum ConfidenceModel {
 public enum EvidenceAttachment {
     /// Scores every scanned element of a level against a coverage grid and a
     /// session's tracking record. Elements that already carry evidence from a
-    /// hand edit are left alone.
+    /// hand edit are left alone, and so is everything another session saw:
+    /// this one's map has nothing over there, which says nothing about it.
     public static func attach(
         to level: LevelGeometry,
         grid: CoverageGrid?,
@@ -284,10 +285,18 @@ public enum EvidenceAttachment {
     ) -> LevelGeometry {
         var result = level
         var wallScores: [UUID: ElementEvidence] = [:]
+        func isFromAnotherSession(_ evidence: ElementEvidence?) -> Bool {
+            guard let earlier = evidence?.sessionID else { return false }
+            return earlier != sessionID
+        }
 
         for i in result.walls.indices {
             let wall = result.walls[i]
             guard wall.source == .lidarScanned else { continue }
+            if isFromAnotherSession(wall.evidence) {
+                wallScores[wall.id] = wall.evidence
+                continue
+            }
             let coverage = grid?.wallCoverage(wall)
             // An independent line fit to the mesh beside the wall, kept as the
             // alternate measurement for the accuracy framework to judge.
@@ -308,7 +317,7 @@ public enum EvidenceAttachment {
 
             for j in result.walls[i].openings.indices {
                 let opening = result.walls[i].openings[j]
-                guard opening.source == .lidarScanned else { continue }
+                guard opening.source == .lidarScanned, !isFromAnotherSession(opening.evidence) else { continue }
                 let c = grid?.openingCoverage(on: wall, opening: opening)
                 result.walls[i].openings[j].evidence = ConfidenceModel.evidence(
                     scanner: opening.confidence,
@@ -320,6 +329,7 @@ public enum EvidenceAttachment {
 
         for i in result.rooms.indices {
             let room = result.rooms[i]
+            if isFromAnotherSession(room.evidence) { continue }
             let walls = result.walls(for: room)
             let scores = walls.compactMap { wallScores[$0.id] }
             let closed = room.polygon.count >= 3 && !GeometryOps.polygonSelfIntersects(room.polygon)
@@ -332,7 +342,7 @@ public enum EvidenceAttachment {
 
         for i in result.fixtures.indices {
             let fixture = result.fixtures[i]
-            guard fixture.source == .lidarScanned else { continue }
+            guard fixture.source == .lidarScanned, !isFromAnotherSession(fixture.evidence) else { continue }
             result.fixtures[i].evidence = ConfidenceModel.evidence(
                 scanner: fixture.confidence,
                 trackingQuality: trackingNormalFraction,
