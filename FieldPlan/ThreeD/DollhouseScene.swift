@@ -306,13 +306,9 @@ final class DollhouseScene {
             let frame = framing(for: nil)
             return (frame.center + SIMD3(0, 0.2, 0), frame.center + SIMD3(0, 0, -1))
         }
-        // Stand near one end of the room's long axis and look along it.
-        let polygon = room.polygon
-        let label = room.labelPoint
-        var far = polygon[0]
-        for p in polygon where p.distance(to: label) > far.distance(to: label) { far = p }
-        let back = label + (label - far).normalized * Swift.min(1.0, label.distance(to: far) * 0.3)
-        let eyePlan = GeometryOps.polygonContains(polygon, back) ? back : label
+        let spot = FixtureMounting.viewpoint(in: room, fixtures: source?.fixtures ?? [])
+        let eyePlan = spot?.eye ?? room.labelPoint
+        let far = spot?.target ?? room.polygon[0]
         let eye = SIMD3<Float>(Float(eyePlan.x), floor + 1.6, Float(-eyePlan.y))
         let target = SIMD3<Float>(Float(far.x), floor + 1.25, Float(-far.y))
         return (eye, simd_distance(eye, target) > 0.3 ? target : eye + SIMD3(0, -0.1, -1))

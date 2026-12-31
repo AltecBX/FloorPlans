@@ -60,6 +60,42 @@ public enum FixtureMounting {
         }
     }
 
+    // MARK: Where to stand
+
+    /// A clear spot to look at a room from, and the far corner to look at:
+    /// off the walls, not in the furniture, with the longest view there is.
+    public static func viewpoint(in room: RoomShape, fixtures: [FixtureItem]) -> (eye: Vec2, target: Vec2)? {
+        guard room.polygon.count >= 3 else { return nil }
+        // Something hung above head height is not in the way.
+        let obstacles = fixtures.filter { extent(of: $0).bottom < 1.7 }.map(\.corners)
+        let xs = room.polygon.map(\.x), ys = room.polygon.map(\.y)
+        guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { return nil }
+        let step = max(0.15, max(maxX - minX, maxY - minY) / 40)
+        // A crowded room gets a closer stand rather than none.
+        for clearance in [0.6, 0.35, 0.15, 0.05] {
+            var best: (eye: Vec2, target: Vec2, length: Double)?
+            for x in stride(from: minX + step / 2, to: maxX, by: step) {
+                for y in stride(from: minY + step / 2, to: maxY, by: step) {
+                    let p = Vec2(x, y)
+                    guard room.contains(p),
+                          GeometryOps.distanceToPolygonBoundary(room.polygon, p) >= clearance,
+                          !obstacles.contains(where: {
+                              GeometryOps.polygonContains($0, p) || GeometryOps.distanceToPolygonBoundary($0, p) < clearance
+                          }) else { continue }
+                    for corner in room.polygon {
+                        let length = p.distance(to: corner)
+                        guard length > (best?.length ?? 0) + 1e-9 else { continue }
+                        // Round the corner of an L is not a view.
+                        let sees = (1..<8).allSatisfy { room.contains(p + (corner - p) * (Double($0) / 8)) }
+                        if sees { best = (p, corner, length) }
+                    }
+                }
+            }
+            if let best { return (best.eye, best.target) }
+        }
+        return nil
+    }
+
     // MARK: Which way it faces
 
     /// How a piece is drawn: its turn (radians, counter-clockwise on the plan)

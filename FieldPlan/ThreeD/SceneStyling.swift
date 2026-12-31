@@ -146,9 +146,9 @@ enum SceneStyling {
         /// dashes, and the sun already gives the model its depth.
         var occlusion: CGFloat = 0
         var interiorOcclusion: CGFloat = 0.25
-        var exposure: CGFloat = 0.3
+        var exposure: CGFloat = 0.12
         /// Eyes adjust to a room. Without this a ceiling reads as mud.
-        var interiorExposure: CGFloat = 1.1
+        var interiorExposure: CGFloat = 1.0
     }
     static var tuning = Tuning()
 

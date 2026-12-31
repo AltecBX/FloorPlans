@@ -396,3 +396,24 @@ final class FloorWithHolesTests: XCTestCase {
         XCTAssertEqual(GeometryOps.area(level.rooms[0].fillOutline), level.rooms[0].floorArea, accuracy: 1e-9)
     }
 }
+
+final class ViewpointTests: XCTestCase {
+    func testStandsInTheOpen() {
+        let level = SampleFixtures.apartment()
+        for room in level.rooms {
+            guard let spot = FixtureMounting.viewpoint(in: room, fixtures: level.fixtures) else {
+                XCTFail("nowhere to stand in \(room.name)"); continue
+            }
+            XCTAssertTrue(room.contains(spot.eye))
+            XCTAssertFalse(level.fixtures.contains { FixtureMounting.extent(of: $0).bottom < 1.7
+                && GeometryOps.polygonContains($0.corners, spot.eye) }, room.name)
+            XCTAssertGreaterThan(spot.eye.distance(to: spot.target), 1)
+        }
+    }
+
+    func testDoesNotLookThroughTheCornerOfAnL() {
+        let l = RoomShape(name: "L", polygon: [Vec2(0, 0), Vec2(9, 0), Vec2(9, 2), Vec2(2, 2), Vec2(2, 9), Vec2(0, 9)])
+        let spot = FixtureMounting.viewpoint(in: l, fixtures: [])!
+        XCTAssertTrue(l.contains((spot.eye + spot.target) * 0.5))
+    }
+}

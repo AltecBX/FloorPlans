@@ -58,14 +58,24 @@ struct PlanCanvasView: View {
                 withAnimation(.easeOut(duration: 0.25)) {
                     fit(size: geo.size)
                 }
+                userMoved = false
             }
             .onAppear { fitIfNeeded(size: geo.size) }
             // The plan is often read from disk after this view is on screen.
             // Fitting the empty drawing would leave the real one off the edge.
             .onChange(of: scene.bounds) { _, _ in fitIfNeeded(size: geo.size) }
-            .onChange(of: geo.size) { _, newSize in
-                fitIfNeeded(size: newSize)
-                transform.viewCenter = CGPoint(x: newSize.width / 2, y: newSize.height / 2)
+            // Nor is the first size the real one: a screen sliding in can lay
+            // this out as a sliver before it gets its room.
+            .onChange(of: geo.size) { oldSize, newSize in
+                if userMoved {
+                    // Keep what was in the middle in the middle.
+                    transform.offset.x += (newSize.width - oldSize.width) / 2
+                    transform.offset.y += (newSize.height - oldSize.height) / 2
+                    transform.viewCenter = CGPoint(x: newSize.width / 2, y: newSize.height / 2)
+                } else {
+                    fitted = nil
+                    fitIfNeeded(size: newSize)
+                }
             }
         }
         .clipped()
@@ -78,7 +88,7 @@ struct PlanCanvasView: View {
     private func fitIfNeeded(size: CGSize) {
         let bounds = scene.bounds
         guard !userMoved, !bounds.isNull, bounds.width > 0.01, bounds.height > 0.01,
-              size.width > 1, size.height > 1 else { return }
+              size.width > 100, size.height > 100 else { return }
         if let last = fitted {
             let span = max(last.width, last.height)
             let grew = max(bounds.width, bounds.height) / max(span, 0.01)
