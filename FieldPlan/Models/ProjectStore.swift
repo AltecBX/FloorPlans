@@ -1075,6 +1075,7 @@ final class ProjectStore: ObservableObject {
     // MARK: - Storage
 
     struct StorageUse: Sendable {
+        /// Sensor recordings, saved maps and already-exported files.
         var sensorData: Int64
         var everythingElse: Int64
     }
@@ -1085,12 +1086,13 @@ final class ProjectStore: ObservableObject {
         return await Task.detached(priority: .utility) {
             let sensor = ProjectPackage.folderSize(folder.appendingPathComponent("sessions"))
                 + ProjectPackage.folderSize(folder.appendingPathComponent("worldmaps"))
+                + ProjectPackage.folderSize(folder.appendingPathComponent("exports"))
             return StorageUse(sensorData: sensor, everythingElse: ProjectPackage.folderSize(folder) - sensor)
         }.value
     }
 
-    /// Removes a project's raw sensor recordings and saved maps. Plans,
-    /// measurements and photos stay. Refuses while a scan is unfinished,
+    /// Removes a project's raw sensor recordings, saved maps and exported
+    /// files. Plans, measurements and photos stay. Refuses while a scan is unfinished,
     /// because finishing it needs those recordings.
     func clearSensorData(project: ProjectRecord, context: ModelContext) throws {
         guard ScanCheckpointStore.shared.unfinished(for: project.id) == nil else {
@@ -1099,7 +1101,7 @@ final class ProjectStore: ObservableObject {
         // Photos taken while scanning live in the recording until imported.
         try recoverSessionPhotos(project: project, context: context)
         let folder = projectDir(project.id)
-        for name in ["sessions", "worldmaps"] {
+        for name in ["sessions", "worldmaps", "exports"] {
             let url = folder.appendingPathComponent(name, isDirectory: true)
             if FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)

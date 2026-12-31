@@ -264,9 +264,10 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/JerryFieldPlans-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Jerry FieldPlans";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Jerry FieldPlans uses the camera to scan rooms with LiDAR and take jobsite photos.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jerry FieldPlans fills in the property address from your current location only when you tap Use Current Address.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jerry FieldPlans fills in the property address from your current location when you start a new project.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -295,9 +296,10 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/JerryFieldPlans-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Jerry FieldPlans";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Jerry FieldPlans uses the camera to scan rooms with LiDAR and take jobsite photos.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jerry FieldPlans fills in the property address from your current location only when you tap Use Current Address.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jerry FieldPlans fills in the property address from your current location when you start a new project.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

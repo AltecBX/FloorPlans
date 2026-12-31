@@ -1,12 +1,19 @@
 import SwiftUI
 import SwiftData
-import UniformTypeIdentifiers
 import FieldPlanCore
+
+/// Places the list can go other than a project's own page.
+private enum ListDestination: Hashable {
+    case scan(projectID: UUID)
+    case backup
+}
 
 /// Project dashboard: search, filter, sort, create, duplicate, archive,
 /// delete, resume last inspection (spec §5).
 struct ProjectListView: View {
     @Environment(\.modelContext) private var context
+    @EnvironmentObject private var importer: PackageImporter
+    @ObservedObject private var settings = SettingsStore.shared
     @Query(sort: \ProjectRecord.updatedAt, order: .reverse) private var allProjects: [ProjectRecord]
 
     @State private var searchText = ""
@@ -16,7 +23,10 @@ struct ProjectListView: View {
     @State private var showNewProject = false
     @State private var showImporter = false
     @State private var errorMessage: String? = nil
-    @State private var resumeTarget: ProjectRecord? = nil
+    @State private var path = NavigationPath()
+    @State private var deleteTarget: ProjectRecord? = nil
+    @State private var showDeleted = false
+    @State private var busyMessage: String? = nil
 
     enum SortMode: String, CaseIterable {
         case updated = "Recent"
@@ -25,8 +35,15 @@ struct ProjectListView: View {
         case inspection = "Inspection Date"
     }
 
+    /// Everything except Recently Deleted.
+    private var liveProjects: [ProjectRecord] {
+        allProjects.filter { $0.deletedAt == nil }
+    }
+
+    private var deletedCount: Int { allProjects.count - liveProjects.count }
+
     private var filtered: [ProjectRecord] {
-        var projects = allProjects.filter { $0.isArchived == showArchived }
+        var projects = liveProjects.filter { $0.isArchived == showArchived }
         if let statusFilter {
             projects = projects.filter { $0.status == statusFilter }
         }
@@ -50,13 +67,13 @@ struct ProjectListView: View {
     }
 
     private var lastOpened: ProjectRecord? {
-        allProjects
+        liveProjects
             .filter { !$0.isArchived && $0.lastOpenedAt != nil }
             .max { ($0.lastOpenedAt ?? .distantPast) < ($1.lastOpenedAt ?? .distantPast) }
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if !showArchived {
                     Section {
@@ -71,7 +88,7 @@ struct ProjectListView: View {
 
                         if let last = lastOpened {
                             Button {
-                                resumeTarget = last
+                                path.append(last.id)
                             } label: {
                                 Label("Resume: \(last.name)", systemImage: "arrow.uturn.forward.circle.fill")
                             }
@@ -80,6 +97,10 @@ struct ProjectListView: View {
                             .listRowBackground(Color.clear)
                         }
                     }
+                }
+
+                if !showArchived, !liveProjects.isEmpty, settings.shouldRemindAboutBackup {
+                    backupReminder
                 }
 
                 Section(showArchived ? "Archived Projects" : "Projects") {
@@ -92,100 +113,251 @@ struct ProjectListView: View {
                                 : "Tap New Project to start an inspection, or load the sample project from Settings."))
                     }
                     ForEach(filtered) { project in
-                        NavigationLink(value: project.id) {
-                            ProjectRow(project: project)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                delete(project)
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                            Button {
-                                project.isArchived.toggle()
-                                saveContext()
-                            } label: {
-                                Label(project.isArchived ? "Unarchive" : "Archive",
-                                      systemImage: "archivebox")
-                            }
-                            .tint(.indigo)
-                        }
-                        .contextMenu {
-                            Button {
-                                duplicate(project)
-                            } label: {
-                                Label("Duplicate", systemImage: "plus.square.on.square")
-                            }
-                            Button {
-                                project.isArchived.toggle()
-                                saveContext()
-                            } label: {
-                                Label(project.isArchived ? "Unarchive" : "Archive",
-                                      systemImage: "archivebox")
-                            }
-                            Button(role: .destructive) {
-                                delete(project)
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
+                        row(project)
                     }
                 }
             }
             .navigationTitle(AppInfo.appName)
             .navigationDestination(for: UUID.self) { id in
-                if let project = allProjects.first(where: { $0.id == id }) {
+                if let project = liveProjects.first(where: { $0.id == id }) {
                     ProjectDetailView(project: project)
                 } else {
                     ContentUnavailableView("Project Not Found", systemImage: "questionmark.folder")
                 }
             }
-            .navigationDestination(item: $resumeTarget) { project in
-                ProjectDetailView(project: project)
+            .navigationDestination(for: ListDestination.self) { destination in
+                switch destination {
+                case .scan(let id):
+                    if let project = liveProjects.first(where: { $0.id == id }) {
+                        ScanFlowView(project: project)
+                    } else {
+                        ContentUnavailableView("Project Not Found", systemImage: "questionmark.folder")
+                    }
+                case .backup:
+                    BackupScreen()
+                }
             }
             .searchable(text: $searchText, prompt: "Search name, client, address")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Picker("Sort", selection: $sortMode) {
-                            ForEach(SortMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        Divider()
-                        Picker("Status", selection: $statusFilter) {
-                            Text("All Statuses").tag(ProjectStatus?.none)
-                            ForEach(ProjectStatus.allCases, id: \.self) { status in
-                                Text(status.displayName).tag(ProjectStatus?.some(status))
-                            }
-                        }
-                        Divider()
-                        Toggle("Show Archived", isOn: $showArchived)
-                        Button {
-                            showImporter = true
-                        } label: {
-                            Label("Import .fieldplan…", systemImage: "square.and.arrow.down")
-                        }
-                    } label: {
-                        Label("Filter & Sort", systemImage: "line.3.horizontal.decrease.circle")
-                    }
+                    filterMenu
                 }
             }
             .sheet(isPresented: $showNewProject) {
-                ProjectFormView()
+                ProjectFormView { project, startScanning in
+                    // Straight to where the work is: the scanner if that was
+                    // the button tapped, otherwise the new project.
+                    path = NavigationPath()
+                    path.append(project.id)
+                    if startScanning { path.append(ListDestination.scan(projectID: project.id)) }
+                }
             }
+            .sheet(isPresented: $showDeleted) { RecentlyDeletedView() }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [UTType(filenameExtension: "fieldplan") ?? .zip, .zip]
+                allowedContentTypes: [.fieldPlanPackage, .zip]
             ) { result in
                 switch result {
-                case .success(let url):
-                    do {
-                        try ProjectStore.shared.importPackage(from: url, context: context)
-                    } catch {
-                        errorMessage = error.localizedDescription
-                    }
-                case .failure(let error):
-                    errorMessage = error.localizedDescription
+                case .success(let url): importer.open(url, context: context)
+                case .failure(let error): errorMessage = error.localizedDescription
                 }
+            }
+            .confirmationDialog(
+                "Delete “\(deleteTarget?.name ?? "")”?",
+                isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+                titleVisibility: .visible, presenting: deleteTarget
+            ) { project in
+                Button("Delete Project", role: .destructive) { delete(project) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("It stays in Recently Deleted for 30 days, so you can still bring it back.")
+            }
+            .alert("Error", isPresented: .constant(errorMessage != nil)) {
+                Button("OK") { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+            .overlay {
+                if let busyMessage { BusyOverlay(message: busyMessage) }
+            }
+        }
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Picker("Sort", selection: $sortMode) {
+                ForEach(SortMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Divider()
+            Picker("Status", selection: $statusFilter) {
+                Text("All Statuses").tag(ProjectStatus?.none)
+                ForEach(ProjectStatus.allCases, id: \.self) { status in
+                    Text(status.displayName).tag(ProjectStatus?.some(status))
+                }
+            }
+            Divider()
+            Toggle("Show Archived", isOn: $showArchived)
+            Button {
+                showImporter = true
+            } label: {
+                Label("Open a Project File…", systemImage: "square.and.arrow.down")
+            }
+            Button {
+                showDeleted = true
+            } label: {
+                Label("Recently Deleted (\(deletedCount))", systemImage: "trash")
+            }
+        } label: {
+            Label("Filter & Sort", systemImage: "line.3.horizontal.decrease.circle")
+        }
+    }
+
+    private func row(_ project: ProjectRecord) -> some View {
+        NavigationLink(value: project.id) {
+            ProjectRow(project: project)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                deleteTarget = project
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            Button {
+                toggleArchive(project)
+            } label: {
+                Label(project.isArchived ? "Unarchive" : "Archive",
+                      systemImage: "archivebox")
+            }
+            .tint(.indigo)
+        }
+        .contextMenu {
+            Button {
+                duplicate(project)
+            } label: {
+                Label("Duplicate", systemImage: "plus.square.on.square")
+            }
+            Button {
+                toggleArchive(project)
+            } label: {
+                Label(project.isArchived ? "Unarchive" : "Archive",
+                      systemImage: "archivebox")
+            }
+            Button(role: .destructive) {
+                deleteTarget = project
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    private var backupReminder: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(settings.lastBackup.map {
+                    "Last backup: \($0.formatted(date: .abbreviated, time: .omitted))"
+                } ?? "Your projects are only on this phone", systemImage: "externaldrive.badge.exclamationmark")
+                    .font(.subheadline.weight(.semibold))
+                Text("If the phone is lost or the app is deleted, they are gone. A backup takes a minute.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Back Up Now") { path.append(ListDestination.backup) }
+                        .buttonStyle(.borderedProminent)
+                    Button("Not Now") { settings.snoozeBackupReminder() }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func delete(_ project: ProjectRecord) {
+        do {
+            try ProjectStore.shared.moveToRecentlyDeleted(project, context: context)
+        } catch {
+            errorMessage = "The project was not deleted: \(error.localizedDescription)"
+        }
+    }
+
+    private func toggleArchive(_ project: ProjectRecord) {
+        project.isArchived.toggle()
+        do {
+            try ProjectStore.shared.save(project, context)
+        } catch {
+            errorMessage = "Save failed: \(error.localizedDescription)"
+            AppLog.store.error("Save failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func duplicate(_ project: ProjectRecord) {
+        guard busyMessage == nil else { return }
+        busyMessage = "Copying project…"
+        Task {
+            defer { busyMessage = nil }
+            do {
+                _ = try await ProjectStore.shared.duplicateProject(project, context: context)
+            } catch {
+                errorMessage = "The project was not copied: \(error.localizedDescription)"
+                AppLog.store.error("Duplicate failed: \(error.localizedDescription)")
+            }
+        }
+    }
+}
+
+/// Deleted projects, kept for 30 days.
+struct RecentlyDeletedView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \ProjectRecord.updatedAt, order: .reverse) private var allProjects: [ProjectRecord]
+
+    @State private var deleteTarget: ProjectRecord? = nil
+    @State private var errorMessage: String? = nil
+
+    private var deleted: [ProjectRecord] {
+        allProjects
+            .filter { $0.deletedAt != nil }
+            .sorted { ($0.deletedAt ?? .distantPast) > ($1.deletedAt ?? .distantPast) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if deleted.isEmpty {
+                    ContentUnavailableView("Nothing Here", systemImage: "trash",
+                                           description: Text("Deleted projects stay here for 30 days."))
+                }
+                ForEach(deleted) { project in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(project.name).font(.headline)
+                        Text(daysLeft(project))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Button("Bring Back") { restore(project) }
+                                .buttonStyle(.borderedProminent)
+                            Button("Delete Now", role: .destructive) { deleteTarget = project }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            .navigationTitle("Recently Deleted")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .confirmationDialog(
+                "Delete “\(deleteTarget?.name ?? "")” for good?",
+                isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+                titleVisibility: .visible, presenting: deleteTarget
+            ) { project in
+                Button("Delete For Good", role: .destructive) { deleteForever(project) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Its plans, photos and scans are removed from this phone. This cannot be undone.")
             }
             .alert("Error", isPresented: .constant(errorMessage != nil)) {
                 Button("OK") { errorMessage = nil }
@@ -195,27 +367,25 @@ struct ProjectListView: View {
         }
     }
 
-    private func delete(_ project: ProjectRecord) {
-        ProjectStore.shared.deleteProjectFiles(project.id)
-        context.delete(project)
-        saveContext()
+    private func daysLeft(_ project: ProjectRecord) -> String {
+        let end = (project.deletedAt ?? Date()).addingTimeInterval(ProjectStore.deletedProjectLifetime)
+        let days = max(0, Int((end.timeIntervalSinceNow / 86_400).rounded(.up)))
+        return days == 1 ? "1 day left" : "\(days) days left"
     }
 
-    private func duplicate(_ project: ProjectRecord) {
+    private func restore(_ project: ProjectRecord) {
         do {
-            _ = try ProjectStore.shared.duplicateProject(project, context: context)
+            try ProjectStore.shared.restoreDeleted(project, context: context)
         } catch {
-            errorMessage = "Duplicate failed: \(error.localizedDescription)"
-            AppLog.store.error("Duplicate failed: \(error.localizedDescription)")
+            errorMessage = error.localizedDescription
         }
     }
 
-    private func saveContext() {
+    private func deleteForever(_ project: ProjectRecord) {
         do {
-            try context.save()
+            try ProjectStore.shared.deleteForever(project, context: context)
         } catch {
-            errorMessage = "Save failed: \(error.localizedDescription)"
-            AppLog.store.error("Save failed: \(error.localizedDescription)")
+            errorMessage = error.localizedDescription
         }
     }
 }
@@ -283,6 +453,13 @@ struct ProjectFormView: View {
     @Environment(\.dismiss) private var dismiss
 
     var existing: ProjectRecord? = nil
+    /// Called with a newly created project, and whether to start scanning.
+    var onCreated: ((ProjectRecord, Bool) -> Void)? = nil
+
+    init(existing: ProjectRecord? = nil, onCreated: ((ProjectRecord, Bool) -> Void)? = nil) {
+        self.existing = existing
+        self.onCreated = onCreated
+    }
 
     @State private var name = ""
     @State private var clientName = ""
@@ -297,12 +474,37 @@ struct ProjectFormView: View {
     @State private var notes = ""
     @StateObject private var addressService = LocationAddressService()
     @State private var addressError: String? = nil
+    @State private var addressNote: String? = nil
+    @State private var saveError: String? = nil
+    @State private var loaded = false
+
+    /// A project always gets a name, typed or not: the street it is on, or
+    /// failing that the date.
+    private var finalName: String {
+        let typed = name.trimmingCharacters(in: .whitespaces)
+        if !typed.isEmpty { return typed }
+        let street = address.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces) ?? ""
+        return street.isEmpty ? "Project \(Date().formatted(date: .abbreviated, time: .omitted))" : street
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                if existing == nil {
+                    Section {
+                        Button {
+                            save(startScanning: true)
+                        } label: {
+                            Label("Start Scanning", systemImage: "camera.metering.matrix")
+                        }
+                        .buttonStyle(BigButtonStyle())
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    } footer: {
+                        Text("Everything below is optional and can be filled in later.")
+                    }
+                }
                 Section("Project") {
-                    TextField("Project name", text: $name)
+                    TextField(existing == nil ? finalName : "Project name", text: $name)
                         .textInputAutocapitalization(.words)
                     Picker("Job type", selection: $jobType) {
                         ForEach(JobType.allCases, id: \.self) { Text($0.displayName).tag($0) }
@@ -319,18 +521,7 @@ struct ProjectFormView: View {
                     TextField("Address", text: $address)
                         .textContentType(.fullStreetAddress)
                     Button {
-                        addressService.requestAddress { result in
-                            switch result {
-                            case .success(let found):
-                                address = found
-                                if name.trimmingCharacters(in: .whitespaces).isEmpty {
-                                    // Street line makes a natural project name.
-                                    name = found.components(separatedBy: ",").first ?? found
-                                }
-                            case .failure(let error):
-                                addressError = error.localizedDescription
-                            }
-                        }
+                        findAddress(automatic: false)
                     } label: {
                         if addressService.isWorking {
                             HStack {
@@ -342,6 +533,11 @@ struct ProjectFormView: View {
                         }
                     }
                     .disabled(addressService.isWorking)
+                    if let addressNote {
+                        Text(addressNote)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     TextField("Apartment / unit", text: $unit)
                 }
                 Section("Client") {
@@ -367,8 +563,7 @@ struct ProjectFormView: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(existing == nil ? "Create" : "Save") { save() }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Save") { save(startScanning: false) }
                 }
             }
             .onAppear(perform: load)
@@ -377,11 +572,41 @@ struct ProjectFormView: View {
             } message: {
                 Text(addressError ?? "")
             }
+            .alert("Not Saved", isPresented: .constant(saveError != nil)) {
+                Button("OK") { saveError = nil }
+            } message: {
+                Text(saveError ?? "")
+            }
+        }
+    }
+
+    /// `automatic` is the lookup made on opening a new project. The person
+    /// did not ask for it, so a failure is a quiet line rather than an alert,
+    /// and it never replaces something already typed.
+    private func findAddress(automatic: Bool) {
+        addressNote = nil
+        addressService.requestAddress { result in
+            switch result {
+            case .success(let found):
+                if automatic, !address.isEmpty { return }
+                address = found
+            case .failure(let error):
+                if automatic {
+                    addressNote = "The address could not be found from here. Type it in, or leave it for later."
+                } else {
+                    addressError = error.localizedDescription
+                }
+            }
         }
     }
 
     private func load() {
-        guard let existing else { return }
+        guard !loaded else { return }
+        loaded = true
+        guard let existing else {
+            findAddress(automatic: true)
+            return
+        }
         name = existing.name
         clientName = existing.clientName
         address = existing.address
@@ -395,32 +620,41 @@ struct ProjectFormView: View {
         notes = existing.notes
     }
 
-    private func save() {
+    private func save(startScanning: Bool) {
+        var created: ProjectRecord? = nil
+        let project: ProjectRecord
         if let existing {
-            existing.name = name
-            existing.clientName = clientName
-            existing.address = address
-            existing.unit = unit
-            existing.jobType = jobType
-            existing.status = status
-            existing.inspectionDate = hasInspectionDate ? inspectionDate : nil
-            existing.clientPhone = clientPhone
-            existing.clientEmail = clientEmail
-            existing.notes = notes
-            existing.updatedAt = Date()
+            project = existing
+            project.name = finalName
+            project.clientName = clientName
+            project.address = address
+            project.unit = unit
+            project.jobType = jobType
+            project.status = status
+            project.inspectionDate = hasInspectionDate ? inspectionDate : nil
+            project.clientPhone = clientPhone
+            project.clientEmail = clientEmail
+            project.notes = notes
+            project.updatedAt = Date()
         } else {
-            let project = ProjectRecord(
-                name: name, clientName: clientName, address: address, unit: unit,
+            project = ProjectRecord(
+                name: finalName, clientName: clientName, address: address, unit: unit,
                 jobType: jobType, status: status,
                 inspectionDate: hasInspectionDate ? inspectionDate : nil,
                 clientPhone: clientPhone, clientEmail: clientEmail, notes: notes)
             context.insert(project)
+            created = project
         }
         do {
-            try context.save()
+            try ProjectStore.shared.save(project, context)
         } catch {
+            // Stay on the form with everything still typed in.
+            if let created { context.delete(created) }
+            saveError = "\(error.localizedDescription) What you typed is still here — try again."
             AppLog.store.error("Project save failed: \(error.localizedDescription)")
+            return
         }
         dismiss()
+        if let created { onCreated?(created, startScanning) }
     }
 }

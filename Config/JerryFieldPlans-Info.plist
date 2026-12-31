@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Only what Xcode cannot generate from build settings. GENERATE_INFOPLIST_FILE
+  stays on, and Xcode adds the rest (name, version, permissions, orientations)
+  to this file when it builds. It lives outside the FieldPlan folder on
+  purpose: everything in there is copied into the app, and a second Info.plist
+  would stop the build.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Jerry FieldPlans Project</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.jerry.fieldplans.package</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.jerry.fieldplans.package</string>
+			<key>UTTypeDescription</key>
+			<string>Jerry FieldPlans Project</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>fieldplan</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

@@ -1,10 +1,10 @@
 import Foundation
 import CoreLocation
 
-/// One-shot "where am I standing" → postal address for the Use Current
-/// Address button on the project form (CubiCasa-style). Location is
-/// requested only on explicit user action; the result goes into the address
-/// text field and nothing else is stored or transmitted by the app.
+/// One-shot "where am I standing" → postal address for the project form
+/// (CubiCasa-style). Location is asked for when a new project is started and
+/// when Use Current Address is tapped; the result goes into the address text
+/// field and nothing else is stored or transmitted by the app.
 /// (Reverse geocoding itself uses Apple's geocoding service.)
 final class LocationAddressService: NSObject, ObservableObject, CLLocationManagerDelegate {
 
