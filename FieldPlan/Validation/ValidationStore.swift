@@ -57,6 +57,7 @@ final class ValidationStore: ObservableObject {
     private func save(_ payload: Payload, _ projectID: UUID) {
         do {
             try ProjectArchive.encoder().encode(payload).write(to: url(projectID), options: .atomic)
+            if saveError != nil { saveError = nil }
         } catch {
             saveError = "This was not saved. \(error.localizedDescription)"
             AppLog.store.error("Validation save failed: \(error.localizedDescription, privacy: .public)")
