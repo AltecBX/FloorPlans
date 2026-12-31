@@ -1,0 +1,84 @@
+name: iOS
+
+# Compiles the app the way Xcode does, and runs the engine's tests. Nothing is
+# signed, uploaded to Apple or deployed.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Engine tests
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test FieldPlanCore
+        working-directory: Packages/FieldPlanCore
+        run: swift test
+
+  app:
+    name: App build (iPhone)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          ls -d /Applications/Xcode*.app
+          xcodebuild -version
+          xcodebuild -list -project JerryFieldPlans.xcodeproj
+      - name: Build for a real iPhone
+        run: |
+          set -o pipefail
+          SCHEME=$(xcodebuild -list -json -project JerryFieldPlans.xcodeproj | python3 -c 'import json,sys; s=json.load(sys.stdin)["project"]["schemes"]; print(next(x for x in s if "Core" not in x))')
+          xcodebuild build -project JerryFieldPlans.xcodeproj -scheme "$SCHEME" \
+            -destination 'generic/platform=iOS' -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            | tee build-device.log | grep -E "error:|warning:|BUILD|\*\*" | sort -u
+      - name: Errors
+        if: failure()
+        run: grep -nE "error:|fatal" build-device.log | sort -u | head -100
+
+  screens:
+    name: Screens in the simulator (${{ matrix.part }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open every screen
+        run: Scripts/take-screenshots.sh screenshots ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.part }}
+          path: screenshots
+          retention-days: 7
+
+  update:
+    name: Update keeps old projects
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Update over the previous version
+        run: Scripts/check-update.sh update-check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-check
+          path: update-check
+          retention-days: 7
