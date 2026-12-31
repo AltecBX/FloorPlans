@@ -61,7 +61,11 @@ public struct MaterialLine: Hashable, Identifiable, Sendable {
         self.how = how
     }
 
-    public var quantityText: String { "\(Money.grouped(count)) \(unit)" }
+    public var quantityText: String {
+        let one = ["sheets": "sheet", "buckets": "bucket", "rolls": "roll", "boxes": "box", "bags": "bag",
+                   "sticks": "stick", "pcs": "pc", "5 lb boxes": "5 lb box"]
+        return "\(Money.grouped(count)) \(count == 1 ? one[unit] ?? unit : unit)"
+    }
 }
 
 public enum MaterialList {
@@ -172,6 +176,8 @@ public enum MaterialList {
 /// How much comes out, loose, and what to rent for it.
 public struct DebrisEstimate: Hashable, Sendable {
     public var cubicYards: Double
+
+    public init(cubicYards: Double) { self.cubicYards = cubicYards }
 
     /// Loose cubic feet per unit of work: solid volume times how much it
     /// bulks up in a container.
