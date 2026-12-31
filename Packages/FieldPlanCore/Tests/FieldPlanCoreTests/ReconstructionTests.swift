@@ -311,6 +311,44 @@ final class LevelAssignmentTests: XCTestCase {
         XCTAssertTrue(LevelAssignment.groupByFloor([]).isEmpty)
     }
 
+    func testALandingDoesNotChainTheBasementToTheFirstFloor() {
+        func room(_ floorY: Double) -> ScannedRoomDTO {
+            ScannedRoomDTO(surfaces: [ScannedSurfaceDTO(
+                kind: .floor, center: Vec3(0, floorY, 0), xAxis: Vec3(1, 0, 0), width: 4, height: 3)])
+        }
+        let groups = LevelAssignment.groupByFloor([room(0), room(-2.3), room(-1.15)])
+        XCTAssertEqual(groups.map(\.rooms.count), [2, 1], "each step is under a story, the climb is not")
+        XCTAssertEqual(groups[1].elevation, 0, accuracy: 1e-9)
+    }
+
+    func testOneCaptureOfTwoStoriesBecomesARoomOnEach() {
+        func floor(_ y: Double, story: Int) -> ScannedSurfaceDTO {
+            ScannedSurfaceDTO(kind: .floor, center: Vec3(2, y, -1.5), xAxis: Vec3(1, 0, 0), width: 4, height: 3,
+                              polygonCorners: [Vec3(0, y, 0), Vec3(4, y, 0), Vec3(4, y, -3), Vec3(0, y, -3)], story: story)
+        }
+        func wall(_ y: Double, story: Int) -> ScannedSurfaceDTO {
+            ScannedSurfaceDTO(kind: .wall, center: Vec3(2, y + 1.2, 0), xAxis: Vec3(1, 0, 0), width: 4, height: 2.4, story: story)
+        }
+        let capture = ScannedRoomDTO(
+            suggestedName: "Whole House",
+            surfaces: [floor(0, story: 0), wall(0, story: 0), floor(3, story: 1), wall(3, story: 1)],
+            objects: [ScannedObjectDTO(categoryName: "bed", center: Vec3(1, 3.3, -1), xAxis: Vec3(1, 0, 0),
+                                       dimensions: Vec3(1.5, 0.6, 2))])
+        let groups = LevelAssignment.groupByFloor([capture])
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups[0].rooms[0].id, capture.id, "the story scanned first keeps the capture's id")
+        XCTAssertNotEqual(groups[1].rooms[0].id, capture.id)
+        XCTAssertEqual(groups[1].rooms[0].id, LevelAssignment.groupByFloor([capture])[1].rooms[0].id, "and the other is stable")
+        XCTAssertEqual(groups[1].rooms[0].objects.count, 1, "the bed is upstairs, tag or no tag")
+        let areas = groups.map { ScanConversion.convert(rooms: $0.rooms).rooms.reduce(0) { $0 + $1.floorArea } }
+        XCTAssertEqual(areas, [12, 12])
+
+        // A sunken room tagged as another story is still this floor.
+        var sunken = capture
+        sunken.surfaces = [floor(0, story: 0), floor(-0.4, story: 1)]
+        XCTAssertEqual(LevelAssignment.groupByFloor([sunken]).count, 1)
+    }
+
     func testFloorElevationIsTheMedianOfFloors() {
         func room(floorY: Double) -> ScannedRoomDTO {
             ScannedRoomDTO(surfaces: [ScannedSurfaceDTO(kind: .floor, center: Vec3(0, floorY, 0), xAxis: Vec3(1, 0, 0), width: 3, height: 0)])

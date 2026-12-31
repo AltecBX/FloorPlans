@@ -540,7 +540,9 @@ public struct LevelGeometry: Codable, Hashable, Identifiable, Sendable {
     /// geometric matching against the room polygon edges.
     public func walls(for room: RoomShape, tolerance: Double = 0.25) -> [Wall] {
         if !room.wallIDs.isEmpty {
-            let byID = Dictionary(uniqueKeysWithValues: walls.map { ($0.id, $0) })
+            // Two walls with one id is a fault, but not one to crash the
+            // whole project over; the first is the one everything else finds.
+            let byID = Dictionary(walls.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let resolved = room.wallIDs.compactMap { byID[$0] }
             if !resolved.isEmpty { return resolved }
         }
