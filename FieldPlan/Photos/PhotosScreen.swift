@@ -57,28 +57,32 @@ struct PhotosScreen: View {
                     }
                     .accessibilityLabel("Take photo")
                 }
-                PhotosPicker(selection: $pickerItems, maxSelectionCount: 10, matching: .images) {
+                PhotosPicker(selection: $pickerItems, maxSelectionCount: 50, matching: .images) {
                     Image(systemName: "photo.badge.plus")
                 }
                 .accessibilityLabel("Import photos")
             }
         }
         .fullScreenCover(isPresented: $showCamera) {
-            CameraCaptureView { image in
-                store(image)
-            }
-            .ignoresSafeArea()
+            RapidCameraScreen(project: project, roomID: roomFilter)
         }
         .onChange(of: pickerItems) { _, items in
             guard !items.isEmpty else { return }
             Task {
+                var unreadable = 0
                 for item in items {
                     if let data = try? await item.loadTransferable(type: Data.self),
                        let image = UIImage(data: data) {
                         store(image)
+                    } else {
+                        unreadable += 1
                     }
                 }
                 pickerItems = []
+                if unreadable > 0 {
+                    // Usually a photo kept in iCloud, with no signal on site.
+                    errorMessage = "\(unreadable) photo(s) could not be opened. If they are stored in iCloud, try again with a connection."
+                }
             }
         }
         .sheet(item: $selectedPhoto) { photo in
@@ -141,6 +145,11 @@ struct PhotoDetailView: View {
 
     @State private var showAnnotator = false
     @State private var rooms: [(UUID, String)] = []
+    @State private var confirmDelete = false
+    /// Set once delete is confirmed. The record is only removed after this
+    /// screen has closed: a view still showing a deleted record crashes.
+    @State private var deleting = false
+    @State private var errorMessage: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -157,14 +166,12 @@ struct PhotoDetailView: View {
                         Section("Caption") {
                             TextField("Caption", text: $photo.caption, axis: .vertical)
                                 .lineLimit(1...3)
-                                .onChange(of: photo.caption) {
-                                    try? context.save()
-                                }
+                                .onChange(of: photo.caption) { save() }
                         }
                         Section("Attached To") {
                             Picker("Room", selection: Binding(
                                 get: { photo.roomID },
-                                set: { photo.roomID = $0; try? context.save() })) {
+                                set: { photo.roomID = $0; save() })) {
                                 Text("None").tag(UUID?.none)
                                 ForEach(rooms, id: \.0) { room in
                                     Text(room.1).tag(UUID?.some(room.0))
@@ -179,7 +186,7 @@ struct PhotoDetailView: View {
                             }
                             Button {
                                 project.coverPhotoID = photo.id
-                                try? context.save()
+                                save()
                             } label: {
                                 Label(project.coverPhotoID == photo.id ? "Cover Photo ✓" : "Use as Cover Photo",
                                       systemImage: "star")
@@ -190,10 +197,7 @@ struct PhotoDetailView: View {
                                 }
                             }
                             Button(role: .destructive) {
-                                ProjectStore.shared.deletePhotoFiles(photo, projectID: project.id)
-                                context.delete(photo)
-                                try? context.save()
-                                dismiss()
+                                confirmDelete = true
                             } label: {
                                 Label("Delete Photo", systemImage: "trash")
                             }
@@ -213,12 +217,52 @@ struct PhotoDetailView: View {
                 if let image = ProjectStore.shared.loadImage(photo, projectID: project.id) {
                     PhotoAnnotationEditor(image: image, existing: photo.annotationData) { data in
                         photo.annotationData = data
-                        try? context.save()
+                        save()
                     }
                 }
             }
             .onAppear(perform: loadRooms)
+            .onDisappear { if deleting { delete() } }
+            .confirmationDialog("Delete this photo?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("Delete Photo", role: .destructive) {
+                    deleting = true
+                    dismiss()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This cannot be undone.")
+            }
+            .alert("Not Saved", isPresented: Binding(
+                get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                Button("OK") { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
         }
+    }
+
+    private func save() {
+        do {
+            try ProjectStore.shared.save(project, context)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Record first, then files: if the save fails the photo is still whole.
+    private func delete() {
+        let store = ProjectStore.shared
+        let files = [store.photoURL(photo, projectID: project.id), store.thumbnailURL(photo, projectID: project.id)]
+        if project.coverPhotoID == photo.id { project.coverPhotoID = nil }
+        context.delete(photo)
+        do {
+            try store.save(project, context)
+        } catch {
+            context.rollback()
+            AppLog.store.error("Photo not deleted: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        for case let file? in files { try? FileManager.default.removeItem(at: file) }
     }
 
     private var shareURL: URL? {
@@ -230,49 +274,6 @@ struct PhotoDetailView: View {
         guard let snapshot = try? ProjectStore.shared.activeSnapshot(for: project, context: context) else { return }
         rooms = snapshot.levels.flatMap { level in
             level.rooms.map { ($0.id, "\(level.name) — \($0.name)") }
-        }
-    }
-}
-
-// MARK: - Camera
-
-/// Simple, reliable camera capture via UIImagePickerController.
-struct CameraCaptureView: UIViewControllerRepresentable {
-    @Environment(\.dismiss) private var dismiss
-    let onCapture: (UIImage) -> Void
-
-    func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController()
-        picker.sourceType = .camera
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let parent: CameraCaptureView
-
-        init(_ parent: CameraCaptureView) {
-            self.parent = parent
-        }
-
-        func imagePickerController(
-            _ picker: UIImagePickerController,
-            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
-        ) {
-            if let image = info[.originalImage] as? UIImage {
-                parent.onCapture(image)
-            }
-            parent.dismiss()
-        }
-
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-            parent.dismiss()
         }
     }
 }

@@ -29,6 +29,7 @@ struct ValidationScreen: View {
     @State private var exportURL: URL? = nil
     @State private var exportError: String? = nil
     @State private var loadError: String? = nil
+    @State private var deleteTarget: ValidationSample? = nil
 
     @StateObject private var settings = SettingsStore.shared
 
@@ -69,7 +70,29 @@ struct ValidationScreen: View {
         } message: {
             Text(exportError ?? "")
         }
+        .confirmationDialog(
+            "Delete this measurement?",
+            isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible, presenting: deleteTarget
+        ) { sample in
+            Button("Delete", role: .destructive) {
+                store.deleteSample(sample.id, projectID: project.id)
+                refresh()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { sample in
+            Text(sample.elementLabel)
+        }
+        .background(
+            Color.clear.alert("Field Validation", isPresented: Binding(
+                get: { problem != nil }, set: { if !$0 { loadError = nil; store.saveError = nil } })) {
+                Button("OK") { loadError = nil; store.saveError = nil }
+            } message: {
+                Text(problem ?? "")
+            })
     }
+
+    private var problem: String? { store.saveError ?? loadError }
 
     // MARK: Mode banner (priority 4)
 
@@ -136,7 +159,7 @@ struct ValidationScreen: View {
                         refresh()
                     }
                 } else {
-                    LabeledContent("Ended", value: session.endedAt!.formatted(date: .abbreviated, time: .shortened))
+                    LabeledContent("Ended", value: (session.endedAt ?? Date()).formatted(date: .abbreviated, time: .shortened))
                     Button("Start Another Visit") { startSession() }
                 }
             } else {
@@ -211,13 +234,13 @@ struct ValidationScreen: View {
                 }
                 ForEach(samples.sorted(by: { $0.recordedAt > $1.recordedAt }).prefix(20)) { sample in
                     ValidationSampleRow(sample: sample)
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                store.deleteSample(sample.id, projectID: project.id)
-                                refresh()
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button {
+                                deleteTarget = sample
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }
+                            .tint(.red)
                         }
                 }
                 if samples.count > 20 {

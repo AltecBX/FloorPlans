@@ -406,13 +406,6 @@ final class ProjectStore: ObservableObject {
         return UIImage(contentsOfFile: photoURL(record, projectID: projectID).path)
     }
 
-    func deletePhotoFiles(_ record: PhotoRecord, projectID: UUID) {
-        try? FileManager.default.removeItem(at: photoURL(record, projectID: projectID))
-        if let thumbURL = thumbnailURL(record, projectID: projectID) {
-            try? FileManager.default.removeItem(at: thumbURL)
-        }
-    }
-
     nonisolated static func thumbnail(of image: UIImage, maxDimension: CGFloat) -> UIImage {
         let size = image.size
         let scale = min(1, maxDimension / max(size.width, size.height))

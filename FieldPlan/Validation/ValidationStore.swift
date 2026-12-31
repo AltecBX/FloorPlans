@@ -34,17 +34,31 @@ final class ValidationStore: ObservableObject {
         store.projectDir(projectID).appendingPathComponent("validation.json")
     }
 
+    /// The last save that failed, for the screen to show. Ground truth is
+    /// typed in on site; losing it silently means another visit.
+    @Published var saveError: String? = nil
+
     private func load(_ projectID: UUID) -> Payload {
-        guard let data = try? Data(contentsOf: url(projectID)),
-              let payload = try? ProjectArchive.decoder().decode(Payload.self, from: data)
-        else { return Payload() }
-        return payload
+        let file = url(projectID)
+        guard FileManager.default.fileExists(atPath: file.path) else { return Payload() }
+        do {
+            return try ProjectArchive.decoder().decode(Payload.self, from: Data(contentsOf: file))
+        } catch {
+            // Set the file aside. Treating it as empty would let the next
+            // save write over it.
+            let aside = file.deletingLastPathComponent()
+                .appendingPathComponent("validation-damaged-\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.moveItem(at: file, to: aside)
+            AppLog.store.error("Validation file unreadable, set aside: \(error.localizedDescription, privacy: .public)")
+            return Payload()
+        }
     }
 
     private func save(_ payload: Payload, _ projectID: UUID) {
         do {
             try ProjectArchive.encoder().encode(payload).write(to: url(projectID), options: .atomic)
         } catch {
+            saveError = "This was not saved. \(error.localizedDescription)"
             AppLog.store.error("Validation save failed: \(error.localizedDescription, privacy: .public)")
         }
     }

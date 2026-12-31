@@ -12,6 +12,8 @@ struct NotesScreen: View {
 
     @State private var draft = ""
     @FocusState private var focused: Bool
+    @State private var deleteTarget: NoteRecord? = nil
+    @State private var errorMessage: String? = nil
 
     static let quickPhrases = [
         "Replace flooring", "Skim coat walls", "Remove soffit",
@@ -39,13 +41,13 @@ struct NotesScreen: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            context.delete(note)
-                            try? context.save()
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button {
+                            deleteTarget = note
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
+                        .tint(.red)
                     }
                 }
             }
@@ -71,8 +73,8 @@ struct NotesScreen: View {
                         .textFieldStyle(.roundedBorder)
                         .focused($focused)
                     Button {
-                        add(text: draft)
-                        draft = ""
+                        // Kept in the box if it could not be saved.
+                        if add(text: draft) { draft = "" }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title)
@@ -87,19 +89,49 @@ struct NotesScreen: View {
         }
         .navigationTitle(roomName.map { "\($0) Notes" } ?? "Notes")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            "Delete this note?",
+            isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible, presenting: deleteTarget
+        ) { note in
+            Button("Delete Note", role: .destructive) { delete(note) }
+            Button("Cancel", role: .cancel) {}
+        } message: { note in
+            Text(note.text)
+        }
+        .alert("Not Saved", isPresented: Binding(
+            get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK") { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
     }
 
-    private func add(text: String) {
+    private func delete(_ note: NoteRecord) {
+        context.delete(note)
+        do {
+            try ProjectStore.shared.save(project, context)
+        } catch {
+            errorMessage = "The note was not deleted. \(error.localizedDescription)"
+        }
+    }
+
+    @discardableResult
+    private func add(text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
         let note = NoteRecord(text: trimmed, roomID: roomFilter)
         note.project = project
         context.insert(note)
         project.updatedAt = Date()
         do {
-            try context.save()
+            try ProjectStore.shared.save(project, context)
+            return true
         } catch {
+            context.delete(note)
+            errorMessage = "The note was not saved. \(error.localizedDescription)"
             AppLog.store.error("Note save failed: \(error.localizedDescription)")
+            return false
         }
     }
 }
