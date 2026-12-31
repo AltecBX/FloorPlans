@@ -242,6 +242,34 @@ destructive on purpose: the point is to prove a scan cannot be lost.
 60. **Speed**: on a big plan, dragging the wall slider should stay smooth.
     If it stutters, tell me how many rooms the plan has.
 
+## Build 18 — do these first
+
+**Before updating:** in the old app, open each project that matters and use
+Export → Project Package. If anything goes wrong, that file brings it back.
+
+61. **Update over the old app** (do not delete it first). Every project should
+    still be there with its plans and photos.
+62. **Settings → Back Up Everything.** Save the file somewhere other than the
+    phone. Then delete a test project and restore it from Recently Deleted.
+63. **New Project → scan.** The first scan asks for the camera; allow it. The
+    scan should carry on, not stop.
+64. **Pull down Control Center in the middle of a room**, then close it. The
+    room should keep scanning.
+65. **Take a phone call in the middle of a room.** Go back: the part you
+    scanned should be offered.
+66. **Close the app after two rooms** (swipe it away). Open the project: it
+    should say "Finish your scan".
+67. **Tape three rooms.** Compare with the plan, inside wall to inside wall.
+    Include one room beside a long hallway or a long outside wall.
+68. **Floor Plan** should open with the whole plan in view.
+69. **Job Check** while still at the property. Is anything it says wrong?
+70. **Estimate**: pick the job type, type your prices, and compare the
+    quantities of one room with your own count.
+71. **Make a Proposal** and read it as your client would.
+72. **Wall Views** (Floors & Rooms → a room): hold the phone facing the wall.
+    Left on the drawing must be left on the wall.
+73. **3D View**: furniture inside the walls, soft shadows, nothing glaring.
+
 ## Known limitations to verify/accept
 
 - Rooms scanned in *separate* sessions do not share a coordinate space; they

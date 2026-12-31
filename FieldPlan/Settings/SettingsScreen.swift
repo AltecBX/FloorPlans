@@ -56,7 +56,15 @@ struct SettingsScreen: View {
                     Text("Display rounding only — stored geometry always keeps full precision.")
                 }
 
-                Section("Takeoff Defaults") {
+                Section {
+                    NavigationLink { PriceBookView() } label: { Label("My Price Book", systemImage: "dollarsign.circle") }
+                } header: {
+                    Text("Prices")
+                } footer: {
+                    Text("Your labor and material prices, markup, and how far each product goes. Used by every estimate.")
+                }
+
+                Section("Quantity Defaults") {
                     Picker("Default waste factor", selection: Binding(
                         get: { settings.defaultWastePercent },
                         set: { settings.defaultWastePercent = $0 })) {

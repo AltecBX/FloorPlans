@@ -1,6 +1,69 @@
 # BUILD STATUS
 
-_Last updated: 2026-10-14_
+_Last updated: 2026-12-31_
+
+## 2026-12-31 — Build 18 (version 2.0): from the walk-through to a signed job
+
+A pass over the whole app: every layer audited, the defects proved with a
+probe before they were fixed, and the half of the job the app stopped short
+of — price it, buy it, sign it — added on top.
+
+**It compiles, and we can see it.** `.github/workflows/ios.yml` builds the
+iPhone app on GitHub's Macs on every push, runs the engine's tests there, and
+`Scripts/take-screenshots.sh` opens every screen on the sample project in a
+simulator and keeps a picture of each. Nothing is signed or uploaded to Apple.
+Until now "it builds" was only ever known on the owner's Mac.
+
+**Price** (`FieldPlanCore/Estimate/`, `FieldPlan/Estimate/`)
+- `WorkCatalog`: 45 kinds of work in 11 trades; `JobPackage` ticks the usual
+  ones in the right rooms. `WorkQuantities` reads each quantity off the plan
+  and returns the sentence that explains it.
+- `Estimator`: price book (typed once, used on every job), per-job prices,
+  waste, sales tax on material, contingency, markup. Blank is not zero: a
+  price never entered is asked for and never invented. Parts always add up to
+  the total to the cent.
+- `MaterialList`: gallons, sheets, boxes, sticks, rounded up, each with its
+  working; coverage rates are the owner's to change. `DebrisEstimate` sizes
+  the dumpster.
+- `ProposalBuilder`: the PDF a client signs.
+
+**Check** (`JobCheck`, `VisitChecklist`): what is missing before leaving the
+property, and what on the plan is likely to fail an inspection or cost a
+change order (bedroom escape windows, toilet and shower clearances, ceiling
+heights, narrow halls, new doors that hit new fixtures, smoke alarms). IRC
+numbers, always worded as something to check.
+
+**Measure**
+- `RoomFaces`: quantities are read face by face. An opening comes off only the
+  rooms it is in; a door between two rooms is one door; demolished work leaves
+  the finished quantities and new work joins them; gables, half walls and two
+  ceilings on one wall are what the scan saw. A ceiling height typed off a
+  laser now moves the wall area.
+- Scan conversion: long walls facing several rooms, thick walls, jogs, curved
+  walls, rooms inside rooms, rooms from separate visits, more than one story
+  in a capture. `ScanLayoutTests` generates layouts with a known answer.
+  Raw scanned faces are kept on each wall. Floor area the rooms do not explain
+  raises a warning instead of disappearing.
+- `WallElevation`: every wall drawn straight on, for tile and cabinets.
+
+**Keep it safe**
+- Duplicating or re-importing a project used to move the original's plans and
+  photos to the copy (record ids are unique across the store). Copies get new
+  ids; projects emptied by the old bug recover their plans and photos.
+- A database that will not open is set aside and rebuilt from the
+  `project.json` in each project folder, instead of crashing at every launch.
+- Back Up Everything / Restore, `.fieldplan` files open from Mail and Files,
+  Recently Deleted for 30 days, confirmations on every delete.
+- Scanning: only going to the background interrupts a room; an unfinished walk
+  is offered on the project page; the last scan can be undone; scans go to
+  Existing Conditions and never into a locked plan.
+
+**See**
+- The Floor Plan screen could open on a blank canvas: it fitted the view
+  before the plan had been read from disk.
+- 3D furniture keeps its measured footprint when it is turned to face the room
+  (`FixtureMounting.pose`), and keeps its finish after the first render.
+- The project page has one suggested next step and follows the order of a job.
 
 ## 2026-10-14 — Build 17 (version 1.7): a 3D model worth showing
 

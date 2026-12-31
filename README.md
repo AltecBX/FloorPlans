@@ -46,8 +46,8 @@ Highlights inspired by professional scanning workflows:
 3. Build & run on your **LiDAR iPhone** (iPhone 12 Pro or newer Pro/Pro Max,
    or any iPhone with LiDAR). Deployment target is iOS 17.0.
 
-The signing team (`MBHTP4GTW3`) is already committed, so step 2 should
-already be filled in.
+Step 2 is needed once per copy of the project: the team is left blank until
+the owner's real Apple Team ID is known (Xcode → Settings → Accounts).
 
 ### Changing the app icon
 
