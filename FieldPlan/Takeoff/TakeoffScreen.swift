@@ -72,10 +72,10 @@ struct TakeoffScreen: View {
                             record: record)
                     }
                     .foregroundStyle(.primary)
-                    .swipeActions {
+                    .swipeActions(allowsFullSwipe: false) {
                         Button(role: .destructive) {
                             context.delete(record)
-                            try? context.save()
+                            save()
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
@@ -89,7 +89,7 @@ struct TakeoffScreen: View {
                 }
             }
         }
-        .navigationTitle("Takeoff")
+        .navigationTitle("Quantities")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -131,9 +131,7 @@ struct TakeoffScreen: View {
             .presentationDetents([.medium, .large])
         }
         .sheet(item: $editingItem) { record in
-            TakeoffItemEditor(record: record, levels: levels) {
-                try? context.save()
-            }
+            TakeoffItemEditor(record: record, levels: levels) { save() }
         }
         .sheet(item: $csvShare) { file in
             ShareSheet(items: [file.url])
@@ -163,8 +161,16 @@ struct TakeoffScreen: View {
         let record = TakeoffItemRecord(item: item)
         record.project = project
         context.insert(record)
-        try? context.save()
+        save()
         editingItem = record
+    }
+
+    private func save() {
+        do {
+            try ProjectStore.shared.save(project, context)
+        } catch {
+            errorMessage = "Not saved: \(error.localizedDescription)"
+        }
     }
 
     private func exportQuantitiesCSV() {

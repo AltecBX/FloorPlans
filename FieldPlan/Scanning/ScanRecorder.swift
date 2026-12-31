@@ -84,7 +84,6 @@ final class ScanRecorder: NSObject, ObservableObject {
     private var lastKeyframePosition: Vec3? = nil
     private var lastKeyframeForward: Vec3? = nil
     private var lastChunkUpdate: [UUID: TimeInterval] = [:]
-    private var framesSeen = 0
 
     // Shared between the delegate queue and callers (photo button).
     private let requestLock = NSLock()
@@ -95,6 +94,7 @@ final class ScanRecorder: NSObject, ObservableObject {
     private var engine = ScanQualityEngine()
     private var lastPoseTime: TimeInterval = -1
     private var lastPublish: TimeInterval = -1
+    private var lastMotionTime: TimeInterval = -1
     private var lastCoverageBuild: TimeInterval = -1
     private var lastCheckpoint: TimeInterval = -1
     private var latestChunks: [UUID: MeshChunk] = [:]
@@ -106,6 +106,7 @@ final class ScanRecorder: NSObject, ObservableObject {
     private var latestPlanHeading: Double? = nil
     private var externalInstruction: ScanAdviceKind? = nil
     private var finished = false
+    private var handledFrames = 0
     private var storage: StorageEstimate? = nil
     private var lastStorageLevel: StorageEstimate.Level = .ok
 
@@ -123,6 +124,7 @@ final class ScanRecorder: NSObject, ObservableObject {
     private let coverageInterval: TimeInterval = 2.0
     private let checkpointInterval: TimeInterval = 30
     private let meshUpdateInterval: TimeInterval = 0.5
+    private let motionLogInterval: TimeInterval = 0.2
     private let keyframeDistance = 0.8
     private let keyframeAngle = 25.0 * .pi / 180
     private let keyframeLongEdge: CGFloat = 1024
@@ -169,7 +171,7 @@ final class ScanRecorder: NSObject, ObservableObject {
     /// reached the recorder, rejoin the chain behind the current delegate.
     func ensureAttached() {
         guard let session, !finished else { return }
-        let seen = queue.sync { framesSeen }
+        let seen = queue.sync { handledFrames }
         if seen == 0, session.delegate !== self {
             previousDelegate = session.delegate
             session.delegate = self
@@ -179,25 +181,31 @@ final class ScanRecorder: NSObject, ObservableObject {
     }
 
     /// Restores the previous delegate, stops sensors, writes everything and
-    /// returns the finished log.
+    /// returns the finished log. The writing happens on the recorder's own
+    /// queue — after a long walk it takes seconds, and the screen has to stay
+    /// alive — and the log is only ever read there, because frames still in
+    /// the queue are changing it.
     @discardableResult
-    func finish() -> ScanSessionLog {
+    func finish() async -> ScanSessionLog {
         if let session, session.delegate === self {
             session.delegate = previousDelegate
         }
         motion.stopDeviceMotionUpdates()
         location?.stopUpdatingHeading()
-        var result = log
-        queue.sync {
-            guard !finished else { result = log; return }
-            finished = true
-            record(.sessionEnded, now: nil)
-            log.finalize()
-            writeMeshes(all: true)
-            writeLog()
-            result = log
+        let result: ScanSessionLog = await withCheckedContinuation { continuation in
+            queue.async {
+                if !self.finished {
+                    self.finished = true
+                    self.record(.sessionEnded, now: nil)
+                    self.log.finalize()
+                    self.writeMeshes(all: true)
+                    self.writeLog()
+                }
+                let log = self.log
+                // Photos are encoded on another queue; wait for the last one.
+                self.imageQueue.async { continuation.resume(returning: log) }
+            }
         }
-        imageQueue.sync {}
         AppLog.scan.info("Scan recorder finished: \(result.poses.count) poses, \(result.meshes.count) meshes, \(result.photos.count) photos")
         return result
     }
@@ -269,7 +277,6 @@ final class ScanRecorder: NSObject, ObservableObject {
 
     private func snapshot(from frame: ARFrame) -> FrameSnapshot {
         if startTimestamp == nil { startTimestamp = frame.timestamp }
-        framesSeen += 1
         let now = frame.timestamp - (startTimestamp ?? frame.timestamp)
         let camera = frame.camera
         let transform = ScanRecorder.floats(camera.transform)
@@ -331,6 +338,7 @@ final class ScanRecorder: NSObject, ObservableObject {
 
     private func handle(_ snapshot: FrameSnapshot) {
         if finished { return }
+        handledFrames += 1
         let now = snapshot.timestamp
         if log.device?.sceneReconstruction == nil,
            let configuration = session?.configuration as? ARWorldTrackingConfiguration {
@@ -496,6 +504,9 @@ final class ScanRecorder: NSObject, ObservableObject {
         }
         log.photos.append(photo)
         record(.photoTaken, detail: photo.fileName, now: pose.time)
+        // The log is what ties a photo to its place in the house. Written
+        // now, so a photo survives even if the app is closed a second later.
+        writeLog()
         publish(force: true, now: pose.time)
     }
 
@@ -641,8 +652,14 @@ final class ScanRecorder: NSObject, ObservableObject {
                     gravity: Vec3(data.gravity.x, data.gravity.y, data.gravity.z),
                     rotationRate: Vec3(data.rotationRate.x, data.rotationRate.y, data.rotationRate.z),
                     userAcceleration: Vec3(data.userAcceleration.x, data.userAcceleration.y, data.userAcceleration.z))
-                self.log.motion.append(sample)
                 self.engine.ingest(motion: sample)
+                // The live advice wants every sample; the record does not.
+                // Kept whole, an hour's walk is 72,000 of them, rewritten to
+                // disk every half minute.
+                if sample.time - self.lastMotionTime >= self.motionLogInterval {
+                    self.lastMotionTime = sample.time
+                    self.log.motion.append(sample)
+                }
             }
         }
     }

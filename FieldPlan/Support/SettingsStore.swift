@@ -57,6 +57,34 @@ final class SettingsStore: ObservableObject {
     @AppStorage("reportDisclaimer") var reportDisclaimer =
         "Dimensions shown were captured with field measurement tools and are provided for estimating purposes. Verify critical dimensions before fabrication or ordering."
 
+    // Backups. Seconds since 1970, zero for never: AppStorage has no optional
+    // dates.
+    @AppStorage("lastBackupAt") private var lastBackupRaw = 0.0
+    @AppStorage("backupReminderSnoozedUntil") private var backupSnoozeRaw = 0.0
+
+    /// When a full backup was last saved somewhere outside the app.
+    var lastBackup: Date? {
+        get { lastBackupRaw > 0 ? Date(timeIntervalSince1970: lastBackupRaw) : nil }
+        set {
+            objectWillChange.send()
+            lastBackupRaw = newValue?.timeIntervalSince1970 ?? 0
+        }
+    }
+
+    /// Two weeks without a backup is worth a mention, and no more than that:
+    /// a reminder waved away stays away for a week.
+    var shouldRemindAboutBackup: Bool {
+        let now = Date()
+        guard now.timeIntervalSince1970 > backupSnoozeRaw else { return false }
+        guard let lastBackup else { return true }
+        return now.timeIntervalSince(lastBackup) > 14 * 24 * 3600
+    }
+
+    func snoozeBackupReminder() {
+        objectWillChange.send()
+        backupSnoozeRaw = Date().addingTimeInterval(7 * 24 * 3600).timeIntervalSince1970
+    }
+
     var unitSystem: UnitSystem {
         get { UnitSystem(rawValue: unitSystemRaw) ?? .feetInches }
         set {
@@ -90,16 +118,13 @@ final class SettingsStore: ObservableObject {
         UIImage(contentsOfFile: logoURL.path)
     }
 
-    func setCompanyLogo(_ image: UIImage?) {
+    func setCompanyLogo(_ image: UIImage?) throws {
         objectWillChange.send()
-        if let image, let data = image.pngData() {
-            do {
-                try data.write(to: logoURL, options: .atomic)
-            } catch {
-                AppLog.store.error("Failed to save company logo: \(error.localizedDescription)")
-            }
-        } else {
-            try? FileManager.default.removeItem(at: logoURL)
+        if let image {
+            guard let data = image.pngData() else { throw ProjectStore.StoreError.photoUnreadable }
+            try data.write(to: logoURL, options: .atomic)
+        } else if FileManager.default.fileExists(atPath: logoURL.path) {
+            try FileManager.default.removeItem(at: logoURL)
         }
     }
 }

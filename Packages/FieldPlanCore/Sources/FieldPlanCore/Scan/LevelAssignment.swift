@@ -40,15 +40,20 @@ public enum LevelAssignment {
     }
 
     /// One group per story found among captured rooms: rooms whose floors
-    /// lie within `tolerance` of the next share a group. Lowest first; each
-    /// group carries the median floor height of its rooms. Rooms with no
+    /// lie within `tolerance` of the group's lowest share it. Lowest first;
+    /// each group carries the median floor height of its rooms. Rooms with no
     /// floor at all join the first group.
+    ///
+    /// The distance is measured from the bottom of the group, not from room to
+    /// room: a stair landing halfway up would otherwise chain a basement to
+    /// the first floor and draw one on top of the other. A capture that itself
+    /// covers two stories is split into one room per story first.
     public static func groupByFloor(
         _ rooms: [ScannedRoomDTO], tolerance: Double = 1.2
     ) -> [(elevation: Double, rooms: [ScannedRoomDTO])] {
         var measured: [(elevation: Double, room: ScannedRoomDTO)] = []
         var unknown: [ScannedRoomDTO] = []
-        for room in rooms {
+        for room in rooms.flatMap({ $0.splitByStory(tolerance: tolerance) }) {
             if let elevation = floorElevation(of: [room]) {
                 measured.append((elevation, room))
             } else {
@@ -66,7 +71,7 @@ public enum LevelAssignment {
             cluster.removeAll()
         }
         for entry in measured {
-            if let last = cluster.last, entry.elevation - last.elevation > tolerance { flush() }
+            if let lowest = cluster.first, entry.elevation - lowest.elevation > tolerance { flush() }
             cluster.append(entry)
         }
         flush()
@@ -135,5 +140,71 @@ public enum LevelAssignment {
         case 3: return "Fourth Floor"
         default: return "Level \(index + 1)"
         }
+    }
+}
+
+// MARK: - A capture that climbed the stairs
+
+public extension ScannedRoomDTO {
+
+    /// One room per story, when a single capture went up or down a staircase.
+    /// The scanner tags every surface with its story; drawn together they
+    /// would put two floors on one plan and keep only one floor's area.
+    ///
+    /// The tags are believed only where the floors really are `tolerance`
+    /// apart, so a sunken living room is not a story. The story first scanned
+    /// keeps the capture's id and name; the others get an id derived from it,
+    /// the same every time, so reprocessing finds the rooms it made before.
+    func splitByStory(tolerance: Double = 1.2) -> [ScannedRoomDTO] {
+        let placed = surfaces.filter { ($0.kind == .wall || $0.kind == .floor) && $0.story != nil }
+        let byStory = Dictionary(grouping: placed) { $0.story ?? 0 }
+        guard byStory.count > 1 else { return [self] }
+
+        let heights = byStory.compactMap { story, surfaces -> (story: Int, floor: Double)? in
+            LevelAssignment.floorElevation(of: [ScannedRoomDTO(surfaces: surfaces)]).map { (story, $0) }
+        }.sorted { $0.floor < $1.floor }
+        // Stories closer together than a story are one floor.
+        var stories: [(tags: Set<Int>, floor: Double)] = []
+        for entry in heights {
+            if let last = stories.last, entry.floor - last.floor <= tolerance {
+                stories[stories.count - 1].tags.insert(entry.story)
+            } else {
+                stories.append(([entry.story], entry.floor))
+            }
+        }
+        guard stories.count > 1 else { return [self] }
+
+        /// By tag, else by the highest floor beneath it.
+        func index(story: Int?, bottom: Double) -> Int {
+            if let story, let match = stories.firstIndex(where: { $0.tags.contains(story) }) { return match }
+            return stories.lastIndex { $0.floor <= bottom + 0.3 } ?? 0
+        }
+        let first = stories.firstIndex { $0.tags.contains(0) } ?? 0
+        return stories.indices.map { i in
+            var room = self
+            room.surfaces = surfaces.filter { index(story: $0.story, bottom: $0.center.y - $0.height / 2) == i }
+            room.objects = objects.filter { index(story: $0.story, bottom: $0.center.y - $0.dimensions.y / 2) == i }
+            room.sections = sections.filter { index(story: $0.story, bottom: $0.center.y) == i }
+            if i != first {
+                let offset = stories[i].tags.min() ?? i
+                room.id = id.derived(offset)
+                room.suggestedName = nil
+                room.suggestedType = room.sections.first?.label
+            }
+            return room
+        }
+    }
+}
+
+extension UUID {
+    /// Another id that always follows from this one and `salt`.
+    func derived(_ salt: Int) -> UUID {
+        var bytes = uuid
+        let mix = UInt32(truncatingIfNeeded: salt) &* 0x9E37_79B1 | 1
+        bytes.12 ^= UInt8(truncatingIfNeeded: mix)
+        bytes.13 ^= UInt8(truncatingIfNeeded: mix >> 8)
+        bytes.14 ^= UInt8(truncatingIfNeeded: mix >> 16)
+        bytes.15 ^= UInt8(truncatingIfNeeded: mix >> 24)
+        return UUID(uuid: bytes)
     }
 }

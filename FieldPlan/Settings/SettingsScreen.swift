@@ -12,10 +12,30 @@ struct SettingsScreen: View {
 
     @State private var logoPickerItem: PhotosPickerItem? = nil
     @State private var sampleMessage: String? = nil
+    @State private var logoError: String? = nil
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink {
+                        BackupScreen()
+                    } label: {
+                        LabeledContent {
+                            Text(settings.lastBackup?.formatted(date: .abbreviated, time: .omitted) ?? "Never")
+                        } label: {
+                            Label("Backup", systemImage: "externaldrive")
+                        }
+                    }
+                    NavigationLink {
+                        StorageScreen()
+                    } label: {
+                        Label("Storage", systemImage: "internaldrive")
+                    }
+                } footer: {
+                    Text("Your projects are kept on this phone only. Back up regularly.")
+                }
+
                 Section {
                     Picker("Units", selection: Binding(
                         get: { settings.unitSystem },
@@ -108,7 +128,7 @@ struct SettingsScreen: View {
                         if hasLogo {
                             Spacer()
                             Button("Remove", role: .destructive) {
-                                settings.setCompanyLogo(nil)
+                                saveLogo(nil)
                             }
                         }
                     }
@@ -156,7 +176,7 @@ struct SettingsScreen: View {
                 }
 
                 Section("Privacy") {
-                    Text("\(AppInfo.appName) stores every project, scan and photo on this device only. No analytics, no ads, no cloud uploads. The one network call is Apple's geocoding service, used only when you tap Use Current Address on a project. Sharing happens only when you export a file yourself.")
+                    Text("\(AppInfo.appName) stores every project, scan and photo on this device only. No analytics, no ads, no cloud uploads. The one network call is Apple's geocoding service, used to fill in the address when you start a new project. Sharing happens only when you export a file yourself.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -175,16 +195,32 @@ struct SettingsScreen: View {
                 }
             }
             .navigationTitle("Settings")
+            .alert("Logo", isPresented: Binding(
+                get: { logoError != nil }, set: { if !$0 { logoError = nil } })) {
+                Button("OK") { logoError = nil }
+            } message: {
+                Text(logoError ?? "")
+            }
             .onChange(of: logoPickerItem) { _, item in
                 guard let item else { return }
                 Task {
                     if let data = try? await item.loadTransferable(type: Data.self),
                        let image = UIImage(data: data) {
-                        settings.setCompanyLogo(image)
+                        saveLogo(image)
+                    } else {
+                        logoError = "That picture could not be opened. Try another one."
                     }
                     logoPickerItem = nil
                 }
             }
+        }
+    }
+
+    private func saveLogo(_ image: UIImage?) {
+        do {
+            try settings.setCompanyLogo(image)
+        } catch {
+            logoError = "The logo was not saved. \(error.localizedDescription)"
         }
     }
 

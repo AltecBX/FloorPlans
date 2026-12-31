@@ -12,6 +12,11 @@ import FieldPlanCore
 //
 // Schema evolution (spec §52): FieldPlanSchemaV1 is a named VersionedSchema;
 // future versions add a SchemaMigrationPlan without breaking stored data.
+//
+// `.unique` on every id means unique across the WHOLE app, and inserting a
+// second record with the same id quietly overwrites and re-homes the first.
+// Never insert a record with an id that could already exist in another
+// project: `ProjectPackage.assignNewIdentity` is how a copy gets its own.
 
 enum FieldPlanSchemaV1: VersionedSchema {
     static var versionIdentifier = Schema.Version(1, 0, 0)
@@ -39,6 +44,10 @@ final class ProjectRecord {
     var updatedAt: Date
     var lastOpenedAt: Date?
     var isArchived: Bool
+    /// When the project was moved to Recently Deleted; nil for a live one.
+    /// Optional with no default needed, so existing databases simply gain an
+    /// empty column the first time this build opens them.
+    var deletedAt: Date?
     var coverPhotoID: UUID?
     /// The snapshot currently open for viewing/editing.
     var activeSnapshotID: UUID?
@@ -233,7 +242,8 @@ final class PhotoRecord {
             id: id, fileName: fileName, thumbnailFileName: thumbnailFileName,
             caption: caption, roomID: roomID, levelID: levelID, wallID: wallID,
             measurementID: measurementID, createdAt: createdAt,
-            planX: planX, planY: planY, planHeading: planHeading, scanSessionID: scanSessionID
+            planX: planX, planY: planY, planHeading: planHeading, scanSessionID: scanSessionID,
+            annotationData: annotationData
         )
     }
 }

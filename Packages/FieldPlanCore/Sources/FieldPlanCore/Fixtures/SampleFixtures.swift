@@ -373,10 +373,34 @@ public enum SampleFixtures {
 
         return ProjectArchive(
             meta: meta,
-            snapshots: [existing],
+            snapshots: [existing, sampleProposal(from: existing)],
             activeSnapshotID: existing.id,
             measurements: measurements,
             notes: [NoteMeta(text: "SAMPLE DATA — replace flooring throughout.")]
         )
+    }
+
+    /// The renovation drawn on the sample: the kitchen opens to the living
+    /// room, gets an island and upper cabinets, and the vanity is replaced.
+    static func sampleProposal(from existing: PlanSnapshot) -> PlanSnapshot {
+        var proposal = existing.duplicatedAsProposed(named: "Open Kitchen")
+        // The living room | kitchen partition, 12' from the corner.
+        for i in proposal.levels[0].walls.indices {
+            let wall = proposal.levels[0].walls[i]
+            if abs(wall.start.x - 12 * ft) < 0.01, abs(wall.end.x - 12 * ft) < 0.01, wall.start.y < 0.01 {
+                proposal.levels[0].walls[i].changeStatus = .demolish
+            }
+        }
+        for i in proposal.levels[0].fixtures.indices where proposal.levels[0].fixtures[i].category == .vanity {
+            proposal.levels[0].fixtures[i].changeStatus = .demolish
+        }
+        var added = [
+            fixture(.island, centerFeet: (13, 5), sizeFeet: (2.5, 6)),
+            fixture(.cabinetUpper, centerFeet: (19.4, 5), sizeFeet: (1.1, 8), label: "Upper Run"),
+            fixture(.vanity, centerFeet: (19, 11.5), sizeFeet: (2, 2.5), label: "New Vanity"),
+        ]
+        for i in added.indices { added[i].changeStatus = .new }
+        proposal.levels[0].fixtures += added
+        return proposal
     }
 }

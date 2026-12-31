@@ -16,6 +16,8 @@ struct MeasurementsScreen: View {
     @State private var showTemplates = false
     @State private var filterCritical = false
     @State private var filterUnverified = false
+    @State private var deleteTarget: MeasurementRecord? = nil
+    @State private var errorMessage: String? = nil
 
     private var formatter: UnitFormatter { SettingsStore.shared.formatter }
 
@@ -45,17 +47,17 @@ struct MeasurementsScreen: View {
                     }
                     .foregroundStyle(.primary)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            context.delete(record)
-                            try? context.save()
+                        Button {
+                            deleteTarget = record
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
+                        .tint(.red)
                     }
                     .swipeActions(edge: .leading) {
                         Button {
                             record.verificationRaw = VerificationStatus.fieldChecked.rawValue
-                            try? context.save()
+                            save()
                         } label: {
                             Label("Field Checked", systemImage: "checkmark")
                         }
@@ -63,7 +65,7 @@ struct MeasurementsScreen: View {
                         Button {
                             record.verificationRaw = VerificationStatus.laserVerified.rawValue
                             record.sourceRaw = MeasurementSource.laserVerified.rawValue
-                            try? context.save()
+                            save()
                         } label: {
                             Label("Laser Verified", systemImage: "scope")
                         }
@@ -105,6 +107,31 @@ struct MeasurementsScreen: View {
         }
         .sheet(isPresented: $showTemplates) {
             TemplateRunnerView(project: project, roomID: roomFilter)
+        }
+        .confirmationDialog(
+            "Delete “\(deleteTarget?.name ?? "")”?",
+            isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible, presenting: deleteTarget
+        ) { record in
+            Button("Delete Measurement", role: .destructive) {
+                context.delete(record)
+                save()
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Not Saved", isPresented: Binding(
+            get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK") { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func save() {
+        do {
+            try ProjectStore.shared.save(project, context)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -185,6 +212,10 @@ struct MeasurementFormView: View {
     @State private var verification: VerificationStatus = .unverified
     @State private var isCritical = false
     @State private var notes = ""
+    @State private var errorMessage: String? = nil
+    /// The area as first shown. Only a different one counts as an edit:
+    /// saving the rounded text back would quietly change the measurement.
+    @State private var loadedAreaText: String? = nil
 
     private var formatter: UnitFormatter { SettingsStore.shared.formatter }
 
@@ -224,7 +255,8 @@ struct MeasurementFormView: View {
                     }
                     if let existingOriginal = existing?.originalValue {
                         LabeledContent("Original value",
-                                       value: formatter.length(existingOriginal))
+                                       value: kind.isArea ? formatter.area(existingOriginal)
+                                                          : formatter.length(existingOriginal))
                     }
                 }
                 Section("Provenance") {
@@ -257,6 +289,12 @@ struct MeasurementFormView: View {
                 }
             }
             .onAppear(perform: load)
+            .alert("Not Saved", isPresented: Binding(
+                get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                Button("OK") { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
             .onChange(of: category) { _, newCategory in
                 if existing == nil && !isCritical {
                     isCritical = newCategory.isTypicallyCritical
@@ -273,6 +311,7 @@ struct MeasurementFormView: View {
             kind = model.kind
             if model.kind.isArea {
                 areaText = String(format: "%.1f", model.value / UnitConstants.squareMetersPerSquareFoot)
+                loadedAreaText = areaText
             } else {
                 meters = model.value
             }
@@ -290,17 +329,21 @@ struct MeasurementFormView: View {
 
     private func save() {
         let value: Double
-        if kind.isArea {
+        if kind.isArea, let existing, areaText == loadedAreaText {
+            value = existing.value
+        } else if kind.isArea {
             value = (Double(areaText) ?? 0) * UnitConstants.squareMetersPerSquareFoot
         } else {
             value = meters ?? 0
         }
 
         if let existing {
+            let chosenSource = source == existing.model.source ? nil : source
             if abs(existing.value - value) > 1e-12 {
-                existing.applyEdit(newValue: value, source: source == existing.model.source ? .edited : source)
+                existing.applyEdit(newValue: value, source: chosenSource ?? .edited)
             }
             var model = existing.model
+            if let chosenSource { model.source = chosenSource }
             model.name = name
             model.category = category
             model.kind = kind
@@ -319,9 +362,14 @@ struct MeasurementFormView: View {
         }
         project.updatedAt = Date()
         do {
-            try context.save()
+            try ProjectStore.shared.save(project, context)
         } catch {
+            // Undoes the half-made change so a second try does not add the
+            // measurement twice. The form keeps what was typed.
+            context.rollback()
+            errorMessage = "\(error.localizedDescription) What you typed is still here — try again."
             AppLog.store.error("Measurement save failed: \(error.localizedDescription)")
+            return
         }
         onSaved?()
         dismiss()

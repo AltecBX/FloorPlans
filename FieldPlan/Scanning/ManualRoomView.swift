@@ -34,7 +34,7 @@ struct ManualRoomView: View {
     private var formatter: UnitFormatter { SettingsStore.shared.formatter }
 
     private var isValid: Bool {
-        guard let width, let depth, width > 0.3, depth > 0.3 else { return false }
+        guard let width, let depth, let ceiling, width > 0.3, depth > 0.3, ceiling > 0.3 else { return false }
         if shape == .lShape {
             guard let notchWidth, let notchDepth,
                   notchWidth > 0.05, notchDepth > 0.05,
@@ -103,7 +103,9 @@ struct ManualRoomView: View {
                 .font(.headline)
                 .disabled(!isValid)
             } footer: {
-                Text("The room is placed beside existing rooms on the plan; drag it into position in the plan editor. Doors and windows are added by tapping walls in the editor.")
+                Text(isValid
+                     ? "The room is placed beside the rooms already on the Existing Conditions plan. Add doors and windows by tapping its walls in the plan editor."
+                     : "Fill in the width, depth and ceiling height to add the room.")
             }
         }
         .navigationTitle("Manual Room")
@@ -118,7 +120,8 @@ struct ManualRoomView: View {
 
     private func load() {
         do {
-            let s = try ProjectStore.shared.activeSnapshot(for: project, context: context)
+            // Like a scan, a measured room records what is really there.
+            let s = try ProjectStore.shared.existingConditions(for: project, context: context)
             snapshot = s
             if levelID == nil { levelID = s.levels.first?.id }
         } catch {
@@ -195,7 +198,9 @@ struct ManualRoomView: View {
             _ = try ProjectStore.shared.updateLevel(level, in: current, projectID: project.id)
             project.updatedAt = Date()
             if project.status == .lead { project.status = .measured }
-            try context.save()
+            // Open the plan the room is on, or it would seem to have vanished.
+            project.activeSnapshotID = current.id
+            try ProjectStore.shared.save(project, context)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

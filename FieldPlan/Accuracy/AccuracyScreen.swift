@@ -19,6 +19,8 @@ struct AccuracyScreen: View {
     @State private var confidenceCounts: (high: Int, medium: Int, low: Int, unscored: Int) = (0, 0, 0, 0)
     @State private var showManualTest = false
     @State private var showPlanPicker = false
+    @State private var deleteTarget: AccuracyTestRecord? = nil
+    @State private var errorMessage: String? = nil
 
     private var formatter: UnitFormatter { SettingsStore.shared.formatter }
     private var samples: [AccuracySample] { project.accuracyTests.map(\.sample) }
@@ -122,6 +124,29 @@ struct AccuracyScreen: View {
             if let snapshot {
                 PlanAccuracyPicker(project: project, snapshot: snapshot)
             }
+        }
+        .confirmationDialog(
+            "Delete “\(deleteTarget?.name ?? "")”?",
+            isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible, presenting: deleteTarget
+        ) { test in
+            Button("Delete Test", role: .destructive) { delete(test) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Accuracy", isPresented: Binding(
+            get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK") { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func delete(_ test: AccuracyTestRecord) {
+        context.delete(test)
+        do {
+            try ProjectStore.shared.save(project, context)
+        } catch {
+            errorMessage = "The test was not deleted. \(error.localizedDescription)"
         }
     }
 
@@ -265,13 +290,13 @@ struct AccuracyScreen: View {
                             .foregroundStyle(.tertiary)
                     }
                 }
-                .swipeActions {
-                    Button(role: .destructive) {
-                        context.delete(test)
-                        try? context.save()
+                .swipeActions(allowsFullSwipe: false) {
+                    Button {
+                        deleteTarget = test
                     } label: {
                         Label("Delete", systemImage: "trash")
                     }
+                    .tint(.red)
                 }
             }
             Button {
@@ -369,6 +394,7 @@ private struct AccuracyTestForm: View {
     @State private var app: Double? = nil
     @State private var appAreaText = ""
     @State private var notes = ""
+    @State private var errorMessage: String? = nil
 
     private var formatter: UnitFormatter { SettingsStore.shared.formatter }
 
@@ -417,6 +443,9 @@ private struct AccuracyTestForm: View {
                 Section("Notes") {
                     TextField("Notes", text: $notes, axis: .vertical)
                 }
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.red)
+                }
                 Button("Save Test") { save() }
                     .disabled(knownValue == nil || appValue == nil || name.isEmpty)
             }
@@ -446,8 +475,13 @@ private struct AccuracyTestForm: View {
             scanSessionID: prefill?.scanSessionID, notes: notes.isEmpty ? nil : notes)
         test.project = project
         context.insert(test)
-        try? context.save()
-        dismiss()
+        do {
+            try ProjectStore.shared.save(project, context)
+            dismiss()
+        } catch {
+            context.delete(test)
+            errorMessage = "The test was not saved. \(error.localizedDescription)"
+        }
     }
 }
 

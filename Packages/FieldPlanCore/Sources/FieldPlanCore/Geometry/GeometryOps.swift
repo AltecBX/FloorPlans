@@ -252,11 +252,19 @@ public enum GeometryOps {
     /// and returns the interior point farthest from the boundary
     /// (an inexpensive pole-of-inaccessibility approximation for L-shapes).
     public static func interiorLabelPoint(_ polygon: [Vec2]) -> Vec2 {
+        interiorLabelPoint(polygon, avoiding: [])
+    }
+
+    /// The same, keeping clear of outlines standing inside the polygon.
+    static func interiorLabelPoint(_ polygon: [Vec2], avoiding holes: [[Vec2]]) -> Vec2 {
         let c = centroid(polygon)
         guard polygon.count >= 3 else { return c }
-        if polygonContains(polygon, c), distanceToPolygonBoundary(polygon, c) > 0.15 {
-            return c
+        /// How far inside the free floor a point is; negative when it is not.
+        func clearance(_ p: Vec2) -> Double {
+            guard polygonContains(polygon, p), !holes.contains(where: { polygonContains($0, p) }) else { return -1 }
+            return holes.reduce(distanceToPolygonBoundary(polygon, p)) { min($0, distanceToPolygonBoundary($1, p)) }
         }
+        if clearance(c) > 0.15 { return c }
         let bounds = Rect2(containing: polygon)
         guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return c }
         let steps = 24
@@ -268,8 +276,8 @@ public enum GeometryOps {
                     bounds.minX + bounds.width * Double(i) / Double(steps),
                     bounds.minY + bounds.height * Double(j) / Double(steps)
                 )
-                guard polygonContains(polygon, p) else { continue }
-                let d = distanceToPolygonBoundary(polygon, p)
+                let d = clearance(p)
+                guard d >= 0 else { continue }
                 if d > bestDist {
                     bestDist = d
                     best = p

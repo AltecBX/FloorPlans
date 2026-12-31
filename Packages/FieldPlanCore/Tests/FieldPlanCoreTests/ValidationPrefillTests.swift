@@ -251,6 +251,7 @@ final class ValidationPrefillTests: XCTestCase {
         // A rescan produces new element IDs and a slightly different answer.
         second.walls[0].id = UUID()
         second.walls[0].end = Vec2(4.03, 0)
+        second.rooms[0].polygon = [Vec2(0, 0), Vec2(4.03, 0), Vec2(4.03, 3), Vec2(0, 3)]
         second.rooms[0].wallIDs = [second.walls[0].id]
 
         let key = "living-south-wall"

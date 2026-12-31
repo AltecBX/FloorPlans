@@ -17,6 +17,7 @@ struct JobsiteView: View {
     @State private var showScan = false
     @State private var noteDraft = ""
     @State private var lastAction: String? = nil
+    @State private var errorMessage: String? = nil
     @State private var batteryLevel: Float = -1
 
     var body: some View {
@@ -27,8 +28,8 @@ struct JobsiteView: View {
                         .font(.subheadline)
                         .foregroundStyle(batteryLevel >= 0 && batteryLevel < 0.2 ? .red : .secondary)
                     Spacer()
-                    Label("Saved \(project.updatedAt.formatted(date: .omitted, time: .shortened))",
-                          systemImage: "checkmark.icloud")
+                    Label("Saved on this phone \(project.updatedAt.formatted(date: .omitted, time: .shortened))",
+                          systemImage: "iphone")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -73,16 +74,9 @@ struct JobsiteView: View {
             .navigationTitle(project.name)
             .navigationBarTitleDisplayMode(.inline)
             .fullScreenCover(isPresented: $showCamera) {
-                CameraCaptureView { image in
-                    do {
-                        _ = try ProjectStore.shared.savePhoto(image, project: project, context: context)
-                        lastAction = "Photo saved"
-                    } catch {
-                        lastAction = "Photo save failed"
-                        AppLog.store.error("Jobsite photo failed: \(error.localizedDescription)")
-                    }
+                RapidCameraScreen(project: project) { count in
+                    if count > 0 { lastAction = count == 1 ? "Photo saved" : "\(count) photos saved" }
                 }
-                .ignoresSafeArea()
             }
             .sheet(isPresented: $showMeasurement) {
                 MeasurementFormView(project: project) {
@@ -96,17 +90,29 @@ struct JobsiteView: View {
                 TextField("Note", text: $noteDraft)
                 Button("Save") {
                     let trimmed = noteDraft.trimmingCharacters(in: .whitespaces)
-                    if !trimmed.isEmpty {
-                        let note = NoteRecord(text: trimmed)
-                        note.project = project
-                        context.insert(note)
-                        try? context.save()
+                    guard !trimmed.isEmpty else { return }
+                    let note = NoteRecord(text: trimmed)
+                    note.project = project
+                    context.insert(note)
+                    do {
+                        try ProjectStore.shared.save(project, context)
                         lastAction = "Note saved"
+                        noteDraft = ""
+                    } catch {
+                        // The text stays, ready for another try.
+                        context.delete(note)
+                        errorMessage = "The note was not saved. \(error.localizedDescription)"
                     }
-                    noteDraft = ""
                 }
                 Button("Cancel", role: .cancel) { noteDraft = "" }
             }
+            .background(
+                Color.clear.alert("Not Saved", isPresented: Binding(
+                    get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                    Button("OK") { errorMessage = nil }
+                } message: {
+                    Text(errorMessage ?? "")
+                })
             .onAppear {
                 UIDevice.current.isBatteryMonitoringEnabled = true
                 batteryLevel = UIDevice.current.batteryLevel

@@ -54,7 +54,16 @@ struct DimensionField: View {
                         .strokeBorder(isValid ? Color.clear : Color.red, lineWidth: 1.5)
                 )
                 .onChange(of: text) { _, newValue in
+                    // Showing a value rounds it to the nearest fraction. Reading
+                    // that text back would replace the exact measurement with
+                    // the rounded one, just for having opened the form.
+                    if let meters, newValue == formatter.length(meters) { return }
                     parse(newValue)
+                }
+                // Forms fill in their values as they open, which can be a
+                // moment after this field appears.
+                .onChange(of: meters) { _, newValue in
+                    if let newValue, text.isEmpty, !focused { text = formatter.length(newValue) }
                 }
                 .onAppear {
                     if let meters {

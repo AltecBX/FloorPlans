@@ -98,6 +98,10 @@ struct GroundTruthCaptureView: View {
                     level: level,
                     priorKeys: priorKeys) { sample in
                     ValidationStore.shared.addSample(sample, projectID: project.id)
+                    if let problem = ValidationStore.shared.saveError {
+                        hint = problem
+                        return
+                    }
                     lastSaved = "\(sample.elementLabel) — \(measureText(sample.groundTruth, kind: sample.kind))"
                     reload()
                 }
@@ -105,6 +109,7 @@ struct GroundTruthCaptureView: View {
             .sheet(item: $problemTarget) { target in
                 ProblemMarkerSheet(target: target, session: session, project: project) { marker in
                     ValidationStore.shared.addMarker(marker, projectID: project.id)
+                    if let problem = ValidationStore.shared.saveError { hint = problem }
                     reload()
                 }
             }
