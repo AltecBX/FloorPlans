@@ -194,6 +194,47 @@ public enum GeometryOps {
         return allPositive || allNegative
     }
 
+    /// One outline that goes round `polygon` and, by a cut of no width, round
+    /// each hole in it, so a floor with a closet standing in the middle can be
+    /// filled like any other shape. A hole no straight cut reaches is left out.
+    public static func outline(_ polygon: [Vec2], around holes: [[Vec2]]) -> [Vec2] {
+        var result = counterClockwise(polygon)
+        var waiting = holes.filter { $0.count >= 3 && area($0) > 1e-6 }
+            .map { Array(counterClockwise($0).reversed()) }
+        while !waiting.isEmpty {
+            var best: (hole: Int, from: Int, to: Int, length: Double)?
+            for h in waiting.indices {
+                for (j, corner) in waiting[h].enumerated() {
+                    for (i, point) in result.enumerated() {
+                        let length = point.distance(to: corner)
+                        guard length < best?.length ?? .infinity,
+                              isClear(point, corner, of: [result] + waiting) else { continue }
+                        best = (h, i, j, length)
+                    }
+                }
+            }
+            guard let cut = best else { break }
+            let hole = waiting.remove(at: cut.hole)
+            let round = Array(hole[cut.to...]) + Array(hole[..<cut.to]) + [hole[cut.to]]
+            result.insert(contentsOf: round + [result[cut.from]], at: cut.from + 1)
+        }
+        return result
+    }
+
+    /// Whether the straight line between two corners crosses no side.
+    private static func isClear(_ a: Vec2, _ b: Vec2, of outlines: [[Vec2]]) -> Bool {
+        func side(_ p: Vec2, _ q: Vec2, _ r: Vec2) -> Double { (q - p).cross(r - p) }
+        for outline in outlines {
+            for i in outline.indices {
+                let c = outline[i], d = outline[(i + 1) % outline.count]
+                // A corner on the line, other than its own ends, blocks it.
+                if c.distance(to: a) > 1e-9, c.distance(to: b) > 1e-9, distanceToSegment(c, a, b) < 1e-9 { return false }
+                if side(a, b, c) * side(a, b, d) < -1e-15, side(c, d, a) * side(c, d, b) < -1e-15 { return false }
+            }
+        }
+        return true
+    }
+
     /// Ear-clipping triangulation of a simple polygon (either winding).
     /// Returns index triples into `polygon`, counter-clockwise. A polygon the
     /// clipper cannot resolve (self-intersecting) falls back to a fan so a
@@ -215,6 +256,10 @@ public enum GeometryOps {
                 guard (b - a).cross(c - b) > 1e-12 else { continue }   // reflex or flat corner
                 var blocked = false
                 for j in indices where j != i0 && j != i1 && j != i2 {
+                    // An outline cut in to reach a hole passes the same
+                    // corner twice; its twin is not in the way.
+                    let q = polygon[j]
+                    if q.distance(to: a) < 1e-9 || q.distance(to: b) < 1e-9 || q.distance(to: c) < 1e-9 { continue }
                     if pointInTriangle(polygon[j], a, b, c) { blocked = true; break }
                 }
                 if blocked { continue }

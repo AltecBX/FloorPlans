@@ -342,6 +342,18 @@ public struct RoomShape: Codable, Hashable, Identifiable, Sendable {
         max(0, GeometryOps.area(polygon) - (holes ?? []).reduce(0) { $0 + GeometryOps.area($1) })
     }
     public var perimeter: Double { GeometryOps.perimeter(polygon) }
+    /// Whether a point is on this room's floor, not in something standing in it.
+    public func contains(_ point: Vec2) -> Bool {
+        GeometryOps.polygonContains(polygon, point)
+            && !(holes ?? []).contains { GeometryOps.polygonContains($0, point) }
+    }
+
+    /// The outline to fill: `polygon`, cut in to go round anything inside it.
+    public var fillOutline: [Vec2] {
+        guard let holes, !holes.isEmpty else { return polygon }
+        return GeometryOps.outline(polygon, around: holes)
+    }
+
     public var labelPoint: Vec2 { GeometryOps.interiorLabelPoint(polygon, avoiding: holes ?? []) }
     public var bounds: Rect2 { Rect2(containing: polygon) }
 }

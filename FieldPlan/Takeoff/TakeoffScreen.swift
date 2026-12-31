@@ -395,7 +395,7 @@ private struct SurfaceSelectionRow: View {
                 let walls = level.walls(for: room)
                 ForEach(Array(walls.enumerated()), id: \.element.id) { index, wall in
                     Toggle(
-                        "Wall \(index + 1) — \(formatter.length(wall.length)) (\(formatter.area(wall.netArea)))",
+                        "Wall \(index + 1) — \(formatter.length(ClearLength.clearLength(of: wall.id, in: level, facing: room.id) ?? wall.length)) (\(formatter.area(wall.netArea)))",
                         isOn: Binding(
                             get: { selection.wallIDs.contains(wall.id) },
                             set: { include in

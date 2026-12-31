@@ -428,7 +428,7 @@ private struct SceneKitContainer: UIViewRepresentable {
                 switch String(parts[0]) {
                 case "wall":
                     if let wall = level.wall(withID: id) {
-                        return "Wall — \(formatter.length(wall.length)) long · \(formatter.length(wall.height)) high"
+                        return "Wall — \(formatter.length(ClearLength.clearLength(of: wall.id, in: level) ?? wall.length)) long · \(formatter.length(wall.height)) high"
                     }
                 case "opening":
                     for wall in level.walls {

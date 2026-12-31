@@ -354,3 +354,45 @@ final class FixturePoseTests: XCTestCase {
         XCTAssertEqual(FixtureMounting.pose(of: table, in: level).rotation, table.rotation)
     }
 }
+
+final class FloorWithHolesTests: XCTestCase {
+
+    private func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> [Vec2] {
+        [Vec2(x, y), Vec2(x + w, y), Vec2(x + w, y + h), Vec2(x, y + h)]
+    }
+
+    /// Fills the outline and checks it covers the floor once and only once.
+    private func check(_ polygon: [Vec2], _ holes: [[Vec2]], file: StaticString = #filePath, line: UInt = #line) {
+        let outline = GeometryOps.outline(polygon, around: holes)
+        var covered = 0.0
+        for (i, j, k) in GeometryOps.triangulate(outline) {
+            let a = outline[i], b = outline[j], c = outline[k]
+            let area = abs((b - a).cross(c - a)) / 2
+            covered += area
+            let middle = (a + b + c) * (1.0 / 3)
+            if area > 1e-9 {
+                XCTAssertFalse(holes.contains { GeometryOps.polygonContains($0, middle) }, "floor inside a hole", file: file, line: line)
+            }
+        }
+        let expected = GeometryOps.area(polygon) - holes.reduce(0) { $0 + GeometryOps.area($1) }
+        XCTAssertEqual(covered, expected, accuracy: 1e-9, file: file, line: line)
+    }
+
+    func testFloorGoesRoundWhatStandsInIt() {
+        check(rect(0, 0, 8, 6), [])
+        check(rect(0, 0, 8, 6), [rect(3, 2, 1, 1)])
+        check(rect(0, 0, 8, 6), [rect(1, 1, 1, 1), rect(5, 3, 2, 1), rect(3, 2, 1, 3)])
+        check(rect(0, 0, 8, 6).reversed(), [Array(rect(3, 2, 1, 1).reversed())])
+        check([Vec2(0, 0), Vec2(9, 0), Vec2(9, 3), Vec2(4, 3), Vec2(4, 8), Vec2(0, 8)], [rect(1, 5, 1, 1), rect(6, 1, 1, 1)])
+    }
+
+    func testEachFloorIsDrawnOnce() {
+        var level = SampleFixtures.rectangularRoom(widthFeet: 20, depthFeet: 20)
+        let hole = rect(2, 2, 1, 1)
+        level.rooms[0].holes = [hole]
+        level.rooms.append(RoomShape(name: "Closet", type: .closet, polygon: hole))
+        XCTAssertFalse(level.rooms[0].contains(Vec2(2.5, 2.5)))
+        XCTAssertTrue(level.rooms[1].contains(Vec2(2.5, 2.5)))
+        XCTAssertEqual(GeometryOps.area(level.rooms[0].fillOutline), level.rooms[0].floorArea, accuracy: 1e-9)
+    }
+}

@@ -221,7 +221,7 @@ public enum DollhouseBuilder {
             if options.includeCeilings && options.cutHeight == nil {
                 let height = room.ceilingHeight ?? context.ceilingFallback(for: room)
                 var ceiling = DollhouseMesh()
-                ceiling.addHorizontal(room.polygon, y: floorHeight + height, facingUp: false, material: .ceiling)
+                ceiling.addHorizontal(room.fillOutline, y: floorHeight + height, facingUp: false, material: .ceiling)
                 elements.append(.init(kind: .ceiling, id: room.id, tint: tint, mesh: ceiling))
             }
         }
@@ -262,9 +262,10 @@ public enum DollhouseBuilder {
     static func addFloor(_ room: RoomShape, base: Double, slab: Double, to mesh: inout DollhouseMesh) {
         let polygon = GeometryOps.counterClockwise(room.polygon)
         let finish = FloorFinish.for(room.type)
-        mesh.addHorizontal(polygon, y: base, facingUp: true, material: .floor(finish),
+        let filled = room.holes == nil ? polygon : room.fillOutline
+        mesh.addHorizontal(filled, y: base, facingUp: true, material: .floor(finish),
                            uvAngle: plankAngle(polygon))
-        mesh.addHorizontal(polygon, y: base - slab, facingUp: false, material: .ceiling)
+        mesh.addHorizontal(filled, y: base - slab, facingUp: false, material: .ceiling)
         for i in polygon.indices {
             let a = polygon[i]
             let b = polygon[(i + 1) % polygon.count]

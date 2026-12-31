@@ -590,8 +590,11 @@ private struct PlanAccuracyPicker: View {
             guard let wall = level.wall(withID: id) else { return }
             let room = level.rooms.first { GeometryOps.distanceToPolygonBoundary($0.polygon, wall.midpoint) < 0.3 }
             let index = level.walls.firstIndex { $0.id == id } ?? 0
+            // A tape reads the finished face inside the room, not the line
+            // down the middle of the wall.
+            let inside = ValidationPrefill.options(for: .wall(id), in: level).first?.measurements.canonical
             prefill = AccuracyTestPrefill(
-                name: "\(room?.name ?? "Wall") wall \(index + 1)", kind: .wallLength, appValue: wall.length,
+                name: "\(room?.name ?? "Wall") wall \(index + 1)", kind: .wallLength, appValue: inside ?? wall.length,
                 elementID: wall.id, roomID: room?.id,
                 predictedConfidence: wall.evidence?.confidence,
                 alternateValue: wall.evidence?.alternate?.value,

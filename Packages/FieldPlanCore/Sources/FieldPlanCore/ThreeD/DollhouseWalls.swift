@@ -141,7 +141,7 @@ struct WallContext {
             func room(_ side: Double) -> RoomShape? {
                 for t in [0.5, 0.25, 0.75] {
                     let p = frame.point(frame.length * t, side * (frame.half + 0.12))
-                    if let room = rooms.first(where: { GeometryOps.polygonContains($0.polygon, p) }) {
+                    if let room = rooms.first(where: { $0.contains(p) }) {
                         return room
                     }
                 }
@@ -275,7 +275,7 @@ struct WallContext {
     func room(at s: Double, side: Double, of index: Int) -> RoomShape? {
         let f = frames[index]
         let p = f.point(s, side * (f.half + 0.12))
-        return rooms.first { GeometryOps.polygonContains($0.polygon, p) }
+        return rooms.first { $0.contains(p) }
     }
 
     // MARK: Solid
