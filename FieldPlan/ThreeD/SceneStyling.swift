@@ -137,13 +137,18 @@ enum SceneStyling {
         var sun: CGFloat = 900
         var fill: CGFloat = 110
         var ambient: CGFloat = 0
-        var sky: CGFloat = 0.6
+        var sky: CGFloat = 0.75
         var shadowMode: SCNShadowMode = .forward
         var shadowRadius: CGFloat = 3
-        var shadowStrength: CGFloat = 0.6
+        var shadowStrength: CGFloat = 0.55
         var fitsShadowAutomatically = false
-        var occlusion: CGFloat = 0.5
-        var exposure: CGFloat = 0
+        /// Contact shade. None from outside: around thin trim it breaks up into
+        /// dashes, and the sun already gives the model its depth.
+        var occlusion: CGFloat = 0
+        var interiorOcclusion: CGFloat = 0.25
+        var exposure: CGFloat = 0.3
+        /// Eyes adjust to a room. Without this a ceiling reads as mud.
+        var interiorExposure: CGFloat = 1.1
     }
     static var tuning = Tuning()
 
@@ -228,14 +233,14 @@ enum SceneStyling {
     static func styleCamera(_ camera: SCNCamera, interior: Bool = false) {
         camera.wantsHDR = true
         camera.wantsExposureAdaptation = false
-        camera.exposureOffset = tuning.exposure + (interior ? 0.2 : 0)
+        camera.exposureOffset = interior ? tuning.interiorExposure : tuning.exposure
         camera.bloomIntensity = 0
-        camera.screenSpaceAmbientOcclusionIntensity = tuning.occlusion * (interior ? 1.3 : 1)
+        camera.screenSpaceAmbientOcclusionIntensity = interior ? tuning.interiorOcclusion : tuning.occlusion
         camera.screenSpaceAmbientOcclusionRadius = interior ? 0.35 : 0.22
         camera.screenSpaceAmbientOcclusionBias = 0.02
         camera.screenSpaceAmbientOcclusionDepthThreshold = 0.2
         camera.screenSpaceAmbientOcclusionNormalThreshold = 0.3
-        camera.vignettingIntensity = interior ? 0.3 : 0.18
+        camera.vignettingIntensity = interior ? 0.15 : 0.12
         camera.vignettingPower = 0.6
         camera.contrast = 0.05
         camera.saturation = 1.04

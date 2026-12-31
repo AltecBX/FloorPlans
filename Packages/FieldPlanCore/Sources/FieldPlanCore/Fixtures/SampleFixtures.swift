@@ -218,7 +218,10 @@ public enum SampleFixtures {
         i2a.openings = [passage(atFeet: 1.5, widthFeet: 3)]
         let i2b = wall(15, 10, 20, 10)  // kitchen | bath
         var i3 = wall(15, 10, 15, 16)   // hall | bath
-        i3.openings = [door(atFeet: 3, widthFeet: 2.33)]
+        // Swings out: a five-foot bath has no floor to spare for it.
+        var bathDoor = door(atFeet: 1.6, widthFeet: 2.33)
+        bathDoor.swing = DoorSwing(hingeAtStart: true, opensPositiveSide: true)
+        i3.openings = [bathDoor]
         var i4a = wall(0, 16, 12, 16)   // LR | bedroom
         i4a.openings = [door(atFeet: 6, widthFeet: 2.5)]
         let i4b = wall(12, 16, 13, 16)  // hall | bedroom
@@ -284,8 +287,8 @@ public enum SampleFixtures {
             fixture(.refrigerator, centerFeet: (13.6, 8.4), sizeFeet: (3, 2.8)),
             fixture(.stove, centerFeet: (18.9, 1.6), sizeFeet: (2.5, 2.1)),
             fixture(.sink, centerFeet: (18.9, 7), sizeFeet: (2.1, 1.8)),
-            fixture(.bathtub, centerFeet: (17.5, 15), sizeFeet: (5, 2.5), label: "Tub"),
-            fixture(.toilet, centerFeet: (16, 11.5), sizeFeet: (1.6, 2.3)),
+            fixture(.bathtub, centerFeet: (17.5, 14.75), sizeFeet: (5, 2.5), label: "Tub"),
+            fixture(.toilet, centerFeet: (16.6, 11.2), sizeFeet: (1.6, 2.3)),
             fixture(.vanity, centerFeet: (19, 11.5), sizeFeet: (2, 1.8)),
             fixture(.bed, centerFeet: (6, 22), sizeFeet: (5, 6.6)),
         ]

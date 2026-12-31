@@ -61,12 +61,8 @@ struct ScreenshotRoot: View {
             change(&tuning)
             variants.append((name, tuning))
         }
-        add("a-forward") { _ in }
-        add("b-deferred") { $0.shadowMode = .deferred }
-        add("c-no-occlusion") { $0.occlusion = 0 }
-        add("d-auto-shadow") { $0.fitsShadowAutomatically = true }
-        add("e-soft") { $0.sun = 700; $0.sky = 0.9; $0.shadowStrength = 0.45 }
-        add("f-strong") { $0.sun = 1100; $0.sky = 0.45; $0.shadowStrength = 0.75 }
+        add("a-chosen") { _ in }
+        add("b-brighter") { $0.exposure = 0.6 }
         let original = SceneStyling.tuning
         defer { SceneStyling.tuning = original }
         for preset in [ThreeDCameraPreset.walk, .top] {

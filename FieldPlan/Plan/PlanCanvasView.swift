@@ -21,7 +21,9 @@ struct PlanCanvasView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var transform = PlanViewTransform()
-    @State private var didFit = false
+    /// What the view was last fitted to, and whether it has been moved since.
+    @State private var fitted: Rect2? = nil
+    @State private var userMoved = false
     @State private var baseScale: CGFloat? = nil
     @State private var baseRotation: CGFloat? = nil
     @State private var basePan: CGPoint? = nil
@@ -57,25 +59,33 @@ struct PlanCanvasView: View {
                     fit(size: geo.size)
                 }
             }
-            .onAppear { fitOnce(size: geo.size) }
+            .onAppear { fitIfNeeded(size: geo.size) }
             // The plan is often read from disk after this view is on screen.
             // Fitting the empty drawing would leave the real one off the edge.
-            .onChange(of: scene.bounds) { _, _ in fitOnce(size: geo.size) }
+            .onChange(of: scene.bounds) { _, _ in fitIfNeeded(size: geo.size) }
             .onChange(of: geo.size) { _, newSize in
-                fitOnce(size: newSize)
+                fitIfNeeded(size: newSize)
                 transform.viewCenter = CGPoint(x: newSize.width / 2, y: newSize.height / 2)
             }
         }
         .clipped()
     }
 
-    /// Fits the first drawing there is anything in; after that the view is the
-    /// user's to move.
-    private func fitOnce(size: CGSize) {
-        guard !didFit, !scene.bounds.isNull, scene.bounds.width > 0.01, scene.bounds.height > 0.01,
+    /// Fits the drawing until the user moves it. An empty plan has bounds too,
+    /// so "the first drawing" is not enough: the view would settle on a blank
+    /// square metre and the real plan, read from disk a moment later, would be
+    /// off the edge. Small changes, like a wall being edited, do not re-fit.
+    private func fitIfNeeded(size: CGSize) {
+        let bounds = scene.bounds
+        guard !userMoved, !bounds.isNull, bounds.width > 0.01, bounds.height > 0.01,
               size.width > 1, size.height > 1 else { return }
+        if let last = fitted {
+            let span = max(last.width, last.height)
+            let grew = max(bounds.width, bounds.height) / max(span, 0.01)
+            guard grew > 1.5 || grew < 0.6 || bounds.center.distance(to: last.center) > span / 2 else { return }
+        }
         fit(size: size)
-        didFit = true
+        fitted = bounds
     }
 
     private func fit(size: CGSize) {
@@ -95,6 +105,7 @@ struct PlanCanvasView: View {
                 if dragConsumed == true {
                     onDragChanged?(transform.toPlan(value.location))
                 } else {
+                    userMoved = true
                     if basePan == nil { basePan = transform.offset }
                     // Pan in view space, honoring the current rotation.
                     let t = value.translation
@@ -118,6 +129,7 @@ struct PlanCanvasView: View {
         let zoom = MagnifyGesture()
             .onChanged { value in
                 cancelElementDrag()
+                userMoved = true
                 if baseScale == nil { baseScale = transform.scale }
                 let newScale = min(max((baseScale ?? 60) * value.magnification, 4), 2000)
                 // Keep the view center fixed while zooming.

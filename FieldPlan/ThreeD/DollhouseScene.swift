@@ -244,11 +244,25 @@ final class DollhouseScene {
     func placeCamera(_ preset: ThreeDCameraPreset, aspect: Float) {
         guard let camera = cameraNode.camera else { return }
         let frame = framing(for: configuration.visibleLevel)
-        let fit = { (fov: Float) -> Float in
-            // Distance at which the bounding sphere fits the narrower side.
-            let vertical = fov * .pi / 180
-            let horizontal = 2 * atan(tan(vertical / 2) * Swift.max(aspect, 0.2))
-            return frame.radius / sin(Swift.min(vertical, horizontal) / 2) * 1.02
+        /// Nearest the camera can stand along `offset` with every corner of
+        /// the model still in the picture.
+        func distance(along offset: SIMD3<Float>, fov: Float) -> Float {
+            let vertical = tan(fov * .pi / 360)
+            let horizontal = vertical * Swift.max(aspect, 0.2)
+            let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), offset))
+            let up = simd_cross(offset, right)
+            var needed: Float = 1
+            for x in [frame.min.x, frame.max.x] {
+                for y in [frame.min.y, frame.max.y] {
+                    for z in [frame.min.z, frame.max.z] {
+                        let corner = SIMD3<Float>(x, y, z) - frame.center
+                        let ahead = simd_dot(corner, offset)
+                        needed = Swift.max(needed, ahead + abs(simd_dot(corner, right)) / horizontal,
+                                           ahead + abs(simd_dot(corner, up)) / vertical)
+                    }
+                }
+            }
+            return needed * 1.05
         }
         camera.usesOrthographicProjection = false
 
@@ -256,12 +270,11 @@ final class DollhouseScene {
         case .dollhouse:
             camera.fieldOfView = 35
             SceneStyling.styleCamera(camera)
-            let distance = fit(35)
-            // From the south-east, 38° above the horizon.
+            // From the south-east, high enough to see into every room.
             let azimuth: Float = 35 * .pi / 180
-            let elevation: Float = 38 * .pi / 180
+            let elevation: Float = 50 * .pi / 180
             let offset = SIMD3<Float>(sin(azimuth) * cos(elevation), sin(elevation), cos(azimuth) * cos(elevation))
-            cameraNode.simdPosition = frame.center + offset * distance
+            cameraNode.simdPosition = frame.center + offset * distance(along: offset, fov: 35)
             cameraNode.simdLook(at: frame.center)
         case .top:
             camera.fieldOfView = 25
