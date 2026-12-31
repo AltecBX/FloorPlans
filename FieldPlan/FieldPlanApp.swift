@@ -51,7 +51,15 @@ struct FieldPlanApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if let screen = ScreenshotMode.screen, screen != "projects" {
+                ScreenshotRoot(screen: screen)
+            } else {
+                RootView()
+            }
+            #else
             RootView()
+            #endif
         }
         .modelContainer(container)
     }

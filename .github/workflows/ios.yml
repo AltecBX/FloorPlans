@@ -46,3 +46,18 @@ jobs:
       - name: Errors
         if: failure()
         run: grep -nE "error:|fatal" build-device.log | sort -u | head -100
+
+  screens:
+    name: Screens in the simulator
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open every screen
+        run: Scripts/take-screenshots.sh screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots
+          retention-days: 7
