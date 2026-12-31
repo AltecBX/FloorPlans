@@ -21,6 +21,9 @@ struct ExportScreen: View {
     @State private var shareItem: ShareFile? = nil
     @State private var errorMessage: String? = nil
     @State private var working = false
+    @State private var packing = false
+    /// A package that is ready but had to leave something out.
+    @State private var incomplete: ProjectStore.PackageResult? = nil
 
     private var currentLevel: LevelGeometry? {
         guard let snapshot else { return nil }
@@ -104,9 +107,19 @@ struct ExportScreen: View {
             }
 
             Section {
-                exportButton(".fieldplan Package (backup / transfer)", icon: "shippingbox") {
-                    try ProjectStore.shared.exportPackage(project)
+                Button {
+                    packProject()
+                } label: {
+                    if packing {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Packing the project…")
+                        }
+                    } else {
+                        Label(".fieldplan Package (backup / transfer)", systemImage: "shippingbox")
+                    }
                 }
+                .disabled(packing)
             } header: {
                 Text("Complete Project")
             } footer: {
@@ -118,6 +131,20 @@ struct ExportScreen: View {
         .onAppear(perform: load)
         .sheet(item: $shareItem) { file in
             ShareSheet(items: [file.url])
+        }
+        .alert("Some Files Are Missing", isPresented: Binding(
+            get: { incomplete != nil },
+            set: { if !$0 { incomplete = nil } })) {
+            Button("Share Without Them") {
+                if let url = incomplete?.url { shareItem = ShareFile(url: url) }
+                incomplete = nil
+            }
+            Button("Cancel", role: .cancel) { incomplete = nil }
+        } message: {
+            let skipped = incomplete?.skipped ?? []
+            Text("These could not be read and are not in the package:\n"
+                 + skipped.prefix(6).joined(separator: "\n")
+                 + (skipped.count > 6 ? "\nand \(skipped.count - 6) more" : ""))
         }
         .alert("Export Error", isPresented: .constant(errorMessage != nil)) {
             Button("OK") { errorMessage = nil }
@@ -139,6 +166,26 @@ struct ExportScreen: View {
             working = false
         } label: {
             Label(title, systemImage: icon)
+        }
+    }
+
+    /// Runs off the main thread: a scanned house can take a while to pack.
+    private func packProject() {
+        guard !packing else { return }
+        packing = true
+        Task { @MainActor in
+            defer { packing = false }
+            do {
+                let result = try await ProjectStore.shared.makePackage(project)
+                if result.skipped.isEmpty {
+                    shareItem = ShareFile(url: result.url)
+                } else {
+                    incomplete = result
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+                AppLog.export.error("Package failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -332,9 +379,9 @@ struct ExportScreen: View {
         guard let snapshot else { throw ProjectStore.StoreError.importUnreadable("No plan data.") }
         var snapshots: [PlanSnapshot] = []
         for record in project.snapshots {
-            if let s = try? ProjectStore.shared.loadSnapshot(projectID: project.id, snapshotID: record.id) {
-                snapshots.append(s)
-            }
+            // A version that cannot be read stops the export: a file with one
+            // silently missing would be taken for the whole project.
+            snapshots.append(try ProjectStore.shared.loadSnapshot(projectID: project.id, snapshotID: record.id))
         }
         if snapshots.isEmpty { snapshots = [snapshot] }
         let archive = ProjectArchive(

@@ -49,6 +49,32 @@ struct PlanEditorScreen: View {
     @State private var pendingPoint: Vec2? = nil // first tap of two-tap tools
     @State private var mergeSourceRoomID: UUID? = nil
 
+    // Moving rooms into place
+    @State private var moving: RoomMove? = nil
+    @State private var snapRooms = true
+    /// Photos that went along with a move, by the history step that made it,
+    /// so undoing the move brings their markers back too.
+    @State private var photoMoves: [Int: PhotoMove] = [:]
+
+    /// A move in progress. The plan on screen is always `base` with one motion
+    /// applied, never a pile of small ones.
+    private struct RoomMove {
+        var roomIDs: Set<UUID>
+        let base: LevelGeometry
+        /// Where the owner put the rooms.
+        var motion = RigidMotion.identity
+        /// The little extra that settles them against a neighbour.
+        var settle: RigidMotion? = nil
+        var dragFrom = RigidMotion.identity
+
+        var placed: RigidMotion { settle.map { motion.then($0) } ?? motion }
+    }
+
+    private struct PhotoMove {
+        var photoIDs: Set<UUID>
+        var motion: RigidMotion
+    }
+
     // UI state
     @State private var errorMessage: String? = nil
     @State private var showQA = false
@@ -92,7 +118,10 @@ struct PlanEditorScreen: View {
         .toolbar { toolbarContent }
         .safeAreaInset(edge: .bottom) { bottomPanel }
         .onAppear(perform: load)
-        .onDisappear { persist() }
+        .onDisappear {
+            cancelMove()
+            persist()
+        }
         .alert("Edit Plan", isPresented: .constant(errorMessage != nil)) {
             Button("OK") { errorMessage = nil }
         } message: {
@@ -153,7 +182,7 @@ struct PlanEditorScreen: View {
             } label: {
                 Image(systemName: "arrow.uturn.backward")
             }
-            .disabled(historyIndex <= 0)
+            .disabled(historyIndex <= 0 || moving != nil)
             .accessibilityLabel("Undo")
 
             Button {
@@ -161,7 +190,7 @@ struct PlanEditorScreen: View {
             } label: {
                 Image(systemName: "arrow.uturn.forward")
             }
-            .disabled(historyIndex >= history.count - 1)
+            .disabled(historyIndex >= history.count - 1 || moving != nil)
             .accessibilityLabel("Redo")
 
             Menu {
@@ -225,6 +254,7 @@ struct PlanEditorScreen: View {
                 Image(systemName: "slider.horizontal.3")
             }
             .accessibilityLabel("Editor options")
+            .disabled(moving != nil)
         }
     }
 
@@ -232,35 +262,43 @@ struct PlanEditorScreen: View {
 
     private var bottomPanel: some View {
         VStack(spacing: 0) {
-            inspector
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Tool.allCases) { t in
-                        Button {
-                            tool = t
-                            pendingPoint = nil
-                            if t != .select { selection = .none }
-                        } label: {
-                            VStack(spacing: 3) {
-                                Image(systemName: t.label.1)
-                                    .font(.body)
-                                Text(t.label.0)
-                                    .font(.caption2)
-                            }
-                            .frame(minWidth: 58, minHeight: 48)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(tool == t ? Color.accentColor.opacity(0.2) : Color.clear))
-                            .foregroundStyle(tool == t ? Color.accentColor : Color.primary)
-                        }
-                        .accessibilityLabel(t.label.0)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+            if moving != nil {
+                movePanel
+            } else {
+                inspector
+                toolPicker
             }
-            .background(.bar)
         }
+    }
+
+    private var toolPicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Tool.allCases) { t in
+                    Button {
+                        tool = t
+                        pendingPoint = nil
+                        if t != .select { selection = .none }
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: t.label.1)
+                                .font(.body)
+                            Text(t.label.0)
+                                .font(.caption2)
+                        }
+                        .frame(minWidth: 58, minHeight: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(tool == t ? Color.accentColor.opacity(0.2) : Color.clear))
+                        .foregroundStyle(tool == t ? Color.accentColor : Color.primary)
+                    }
+                    .accessibilityLabel(t.label.0)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
+        .background(.bar)
     }
 
     @ViewBuilder
@@ -372,6 +410,11 @@ struct PlanEditorScreen: View {
                         onMergeArm: {
                             mergeSourceRoomID = mergeSourceRoomID == id ? nil : id
                         },
+                        onMove: {
+                            mergeSourceRoomID = nil
+                            selection = .none
+                            moving = RoomMove(roomIDs: [id], base: level)
+                        },
                         onDelete: {
                             commit { lvl in
                                 var updated = lvl
@@ -438,6 +481,12 @@ struct PlanEditorScreen: View {
 
     private func selectionOverlay(level: LevelGeometry) -> [PlanPrimitive] {
         var overlay: [PlanPrimitive] = []
+        if let moving {
+            for room in level.rooms where moving.roomIDs.contains(room.id) && room.polygon.count >= 3 {
+                overlay.append(.polyline(points: room.polygon, closed: true, pen: .wallNew))
+            }
+            return overlay
+        }
         switch selection {
         case .wall(let id):
             if let wall = level.wall(withID: id) {
@@ -478,7 +527,7 @@ struct PlanEditorScreen: View {
     // MARK: - Tap handling
 
     private func handleTap(_ point: Vec2, tolerance: Double) {
-        guard let level else { return }
+        guard let level, moving == nil else { return }
         switch tool {
         case .select:
             let hit = PlanHitTester.hit(point, level: level, tolerance: tolerance)
@@ -583,6 +632,20 @@ struct PlanEditorScreen: View {
     // MARK: - Drag handling (move corner / wall / fixture)
 
     private func handleDragStart(_ point: Vec2, tolerance: Double) -> Bool {
+        if let move = moving, let level {
+            // A drag that starts on the rooms moves them; anywhere else pans.
+            let isOnRooms = level.rooms.contains {
+                move.roomIDs.contains($0.id) && GeometryOps.polygonContains($0.polygon, point)
+            }
+            guard isOnRooms else { return false }
+            var started = move
+            started.motion = move.placed
+            started.settle = nil
+            started.dragFrom = started.motion
+            moving = started
+            dragStartPoint = point
+            return true
+        }
         // Only what is already selected moves. At a phone's zoom a finger is
         // two feet wide on the plan, so "whatever is under it" meant most
         // attempts to pan moved a wall instead.
@@ -594,6 +657,12 @@ struct PlanEditorScreen: View {
     }
 
     private func handleDragChanged(_ point: Vec2) {
+        if var move = moving {
+            guard let start = dragStartPoint else { return }
+            move.motion = move.dragFrom.then(RigidMotion(translation: point - start))
+            show(move, settling: snapRooms)
+            return
+        }
         guard let origin = dragOriginLevel, let start = dragStartPoint else { return }
         switch selection {
         case .corner(_, _, let position):
@@ -626,12 +695,22 @@ struct PlanEditorScreen: View {
     }
 
     private func handleDragCancelled() {
+        if var move = moving {
+            move.motion = move.dragFrom
+            show(move, settling: false)
+            dragStartPoint = nil
+            return
+        }
         if let origin = dragOriginLevel { level = origin }
         dragOriginLevel = nil
         dragStartPoint = nil
     }
 
     private func handleDragEnded(_ point: Vec2) {
+        if moving != nil {
+            dragStartPoint = nil    // stays where it was put until Done
+            return
+        }
         guard let origin = dragOriginLevel else { return }
         dragOriginLevel = nil
         dragStartPoint = nil
@@ -644,6 +723,137 @@ struct PlanEditorScreen: View {
             pushHistory(level)
             persist()
         }
+    }
+
+    // MARK: - Moving rooms
+
+    /// Draws the move: the original plan with one motion applied to the rooms,
+    /// plus whatever settles them square against a neighbour.
+    private func show(_ move: RoomMove, settling: Bool) {
+        var shown = move
+        shown.settle = nil
+        let asked = EditorEngine.moveRooms(in: move.base, roomIDs: move.roomIDs, by: move.motion)
+        if settling, let snap = EditorEngine.snapForRooms(in: asked, roomIDs: move.roomIDs) {
+            shown.settle = snap.motion
+            level = EditorEngine.moveRooms(in: move.base, roomIDs: move.roomIDs, by: shown.placed)
+        } else {
+            level = asked
+        }
+        moving = shown
+    }
+
+    private func turnRooms(by degrees: Double) {
+        guard var move = moving, let level else { return }
+        let corners = level.rooms.filter { move.roomIDs.contains($0.id) }.flatMap(\.polygon)
+        let pivot = Rect2(containing: corners).center
+        move.motion = move.placed.then(RigidMotion(rotation: GeometryAngle.radians(degrees), about: pivot))
+        // Turning by hand must not be undone by the snap that squares it up.
+        show(move, settling: false)
+    }
+
+    private func cancelMove() {
+        if let move = moving { level = move.base }
+        moving = nil
+        dragStartPoint = nil
+    }
+
+    private func finishMove() {
+        guard let move = moving, let placed = level else { return }
+        moving = nil
+        let motion = move.placed
+        guard !motion.isIdentity else {
+            level = move.base
+            return
+        }
+        // Photo markers were placed in the same coordinates as the rooms.
+        let rooms = move.base.rooms.filter { move.roomIDs.contains($0.id) }
+        let photos = project.photos.filter { photo in
+            guard photo.levelID == levelID, let position = photo.planPosition else { return false }
+            return rooms.contains { GeometryOps.polygonContains($0.polygon, position) }
+        }
+        let photoMove = PhotoMove(photoIDs: Set(photos.map(\.id)), motion: motion)
+        movePhotos(photoMove.photoIDs, by: motion)
+
+        let result = EditorEngine.joiningWalls(in: placed, roomIDs: move.roomIDs)
+        commitAbsolute(result.level)
+        photoMoves[historyIndex] = photoMove
+        if result.joined > 0 {
+            explain(result.joined == 1
+                    ? "One wall that both sides had scanned is now a single shared wall."
+                    : "\(result.joined) walls that both sides had scanned are now single shared walls.")
+        }
+    }
+
+    private func movePhotos(_ ids: Set<UUID>, by motion: RigidMotion) {
+        for photo in project.photos where ids.contains(photo.id) {
+            guard let position = photo.planPosition else { continue }
+            let moved = motion.apply(to: position)
+            photo.planX = moved.x
+            photo.planY = moved.y
+            photo.planHeading = photo.planHeading.map { $0 + motion.angle }
+        }
+    }
+
+    @ViewBuilder
+    private var movePanel: some View {
+        if let move = moving {
+            let names = move.base.rooms.filter { move.roomIDs.contains($0.id) }.map(\.name)
+            let joined = move.roomIDs.first.map { EditorEngine.connectedRooms(to: $0, in: move.base) } ?? []
+            VStack(spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(names.count == 1 ? "Moving \(names[0])" : "Moving \(names.count) rooms")
+                            .font(.headline)
+                        Text(move.settle == nil
+                             ? "Drag the outlined rooms into place. No size changes."
+                             : "Lined up with the room next door.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("Snap", isOn: $snapRooms)
+                        .toggleStyle(.button)
+                }
+                if joined.count > move.roomIDs.count, joined.count < move.base.rooms.count {
+                    Button {
+                        var all = move
+                        all.roomIDs = joined
+                        show(all, settling: snapRooms)
+                    } label: {
+                        Label("Move all \(joined.count) rooms joined to this one", systemImage: "square.on.square")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                HStack(spacing: 8) {
+                    turnButton("rotate.left", 90, "Turn 90 degrees left")
+                    turnButton("rotate.right", -90, "Turn 90 degrees right")
+                    Button("+1°") { turnRooms(by: 1) }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Turn 1 degree left")
+                    Button("−1°") { turnRooms(by: -1) }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Turn 1 degree right")
+                    Spacer()
+                    Button("Cancel", role: .cancel) { cancelMove() }
+                        .buttonStyle(.bordered)
+                    Button("Done") { finishMove() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(10)
+            .background(.bar)
+        }
+    }
+
+    private func turnButton(_ icon: String, _ degrees: Double, _ label: String) -> some View {
+        Button {
+            turnRooms(by: degrees)
+        } label: {
+            Image(systemName: icon)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel(label)
     }
 
     // MARK: - Snapping
@@ -741,16 +951,22 @@ struct PlanEditorScreen: View {
     private func pushHistory(_ state: LevelGeometry) {
         if historyIndex < history.count - 1 {
             history.removeSubrange((historyIndex + 1)...)
+            photoMoves = photoMoves.filter { $0.key <= historyIndex }
         }
         history.append(state)
         if history.count > 100 {
-            history.removeFirst(history.count - 100)
+            let dropped = history.count - 100
+            history.removeFirst(dropped)
+            var kept: [Int: PhotoMove] = [:]
+            for (step, move) in photoMoves where step > dropped { kept[step - dropped] = move }
+            photoMoves = kept
         }
         historyIndex = history.count - 1
     }
 
     private func undo() {
         guard historyIndex > 0 else { return }
+        if let photos = photoMoves[historyIndex] { movePhotos(photos.photoIDs, by: photos.motion.inverse) }
         historyIndex -= 1
         level = history[historyIndex]
         persist()
@@ -759,6 +975,7 @@ struct PlanEditorScreen: View {
     private func redo() {
         guard historyIndex < history.count - 1 else { return }
         historyIndex += 1
+        if let photos = photoMoves[historyIndex] { movePhotos(photos.photoIDs, by: photos.motion) }
         level = history[historyIndex]
         persist()
     }
@@ -769,7 +986,7 @@ struct PlanEditorScreen: View {
             let snapshot = try ProjectStore.shared.loadSnapshot(projectID: project.id, snapshotID: snapshotID)
             _ = try ProjectStore.shared.updateLevel(level, in: snapshot, projectID: project.id)
             project.updatedAt = Date()
-            try? context.save()
+            try ProjectStore.shared.save(project, context)
         } catch {
             errorMessage = "Autosave failed: \(error.localizedDescription)"
             AppLog.store.error("Editor autosave failed: \(error.localizedDescription)")
@@ -1197,6 +1414,7 @@ private struct RoomInspector: View {
     let onRename: (String, RoomType) -> Void
     let onCeiling: (Double) -> Void
     let onMergeArm: () -> Void
+    let onMove: () -> Void
     let onDelete: () -> Void
 
     @State private var showEditor = false
@@ -1224,6 +1442,12 @@ private struct RoomInspector: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button(action: onMove) {
+                    Label("Move Room", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Move Room")
                 Button(isMergeArmed ? "Tap other room…" : "Merge…", action: onMergeArm)
                     .buttonStyle(.bordered)
                     .tint(isMergeArmed ? .orange : nil)

@@ -154,7 +154,11 @@ struct FloorPlanScreen: View {
             ForEach(project.snapshots.sorted(by: { $0.createdAt < $1.createdAt })) { record in
                 Button {
                     project.activeSnapshotID = record.id
-                    try? context.save()
+                    do {
+                        try ProjectStore.shared.save(project, context)
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
                     load()
                 } label: {
                     if record.id == snapshot?.id {

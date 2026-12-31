@@ -93,6 +93,23 @@ final class AppBoundaryTests: XCTestCase {
         }
         let _: LevelGeometry = RoomRebuilder.roomsFromWalls(in: level)
 
+        // PlanEditorScreen: Move Room
+        if let room = level.rooms.first {
+            let ids: Set<UUID> = [room.id]
+            let _: Set<UUID> = EditorEngine.connectedRooms(to: room.id, in: level)
+            let motion = RigidMotion.identity
+                .then(RigidMotion(translation: Vec2(1, 0)))
+                .then(RigidMotion(rotation: 0.1, about: Vec2(0, 0)))
+            let _: Vec2 = motion.inverse.apply(to: Vec2(1, 1))
+            let _: Double = motion.angle
+            let _: Bool = motion.isIdentity
+            let moved: LevelGeometry = EditorEngine.moveRooms(in: level, roomIDs: ids, by: motion)
+            let _: RigidMotion? = EditorEngine.snapForRooms(in: moved, roomIDs: ids)?.motion
+            let joined = EditorEngine.joiningWalls(in: moved, roomIDs: ids)
+            let _: LevelGeometry = joined.level
+            let _: Int = joined.joined
+        }
+
         // PlanSheetSupport / ReportBuilder: drawing sheets
         let block = PlanTitleBlock(
             style: .sheet, projectName: "P", address: "A", planTitle: PlanSheet.title(for: .proposed),
