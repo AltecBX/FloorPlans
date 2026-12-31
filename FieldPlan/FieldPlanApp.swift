@@ -172,14 +172,15 @@ struct RootView: View {
         let store = ProjectStore.shared
         if databaseCondition != .fine {
             do {
-                let report = try store.rebuildFromDisk(context)
+                let report = try store.rebuildFromDisk(context, readOnly: databaseCondition == .temporary)
                 UserDefaults.standard.set(false, forKey: AppDatabase.rebuildKey)
                 startupMessage = Self.message(for: report, condition: databaseCondition)
             } catch {
                 startupMessage = "The project list could not be opened or rebuilt: \(error.localizedDescription)\n\nYour project files are still on this phone. Do not delete the app."
             }
         }
-        store.purgeExpiredProjects(context)
+        // Nothing is thrown away while the real list is out of reach.
+        if databaseCondition != .temporary { store.purgeExpiredProjects(context) }
         // Also gives projects made by older builds their first description.
         store.refreshManifests(context)
     }

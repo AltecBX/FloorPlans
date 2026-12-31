@@ -79,6 +79,22 @@ final class PackageTests: XCTestCase {
         XCTAssertEqual(try ZipArchiveReader(url: url).entries.count, 66_000)
     }
 
+    func testARebuiltProjectKeepsItsIDsUnlessAnotherHoldsThem() {
+        let archive = SampleFixtures.sampleProject()
+        let records = IdentifierRemap.recordIDs(in: archive)
+        XCTAssertTrue(records.isSuperset(of: archive.snapshots.map(\.id)))
+        XCTAssertFalse(records.contains(archive.meta.id))
+        // Nothing else has them: every plan stays in the file it is in.
+        XCTAssertTrue(IdentifierRemap.identifiers(for: archive, projectID: archive.meta.id, avoiding: [UUID()]).isEmpty)
+        // One shared with a copy made by an old build: that one, and no other.
+        let shared = archive.snapshots[0].id
+        let map = IdentifierRemap.identifiers(for: archive, projectID: archive.meta.id, avoiding: [shared])
+        XCTAssertEqual(Set(map.keys), [shared])
+        // A description that names another project takes this folder's ID.
+        let folder = UUID()
+        XCTAssertEqual(IdentifierRemap.identifiers(for: archive, projectID: folder, avoiding: []), [archive.meta.id: folder])
+    }
+
     func testCopyGetsNewIdentitiesEverywhere() throws {
         var archive = SampleFixtures.sampleProject()
         let photo = PhotoMeta(fileName: "photos/x.jpg", annotationData: Data([1, 2, 3]))

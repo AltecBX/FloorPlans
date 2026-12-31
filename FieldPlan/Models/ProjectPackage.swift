@@ -134,9 +134,9 @@ enum ProjectPackage {
     /// every plan and in the small JSON files that mention them. Returns the
     /// description to build the database rows from.
     static func assignNewIdentity(
-        folder: URL, archive: ProjectArchive, projectID: UUID
+        folder: URL, archive: ProjectArchive, projectID: UUID, map chosen: [UUID: UUID]? = nil
     ) throws -> ProjectArchive {
-        let map = IdentifierRemap.freshIdentifiers(for: archive, projectID: projectID)
+        let map = chosen ?? IdentifierRemap.freshIdentifiers(for: archive, projectID: projectID)
         let renamed = try IdentifierRemap.apply(map, to: archive)
 
         for file in extraFiles(in: folder) + [folder.appendingPathComponent("scans/checkpoints.json")]
@@ -152,7 +152,8 @@ enum ProjectPackage {
         }
         // Old plan files go last, and only those that were read and rewritten
         // under a new name. One that could not be read is left where it is.
-        for plan in archive.snapshots {
+        let kept = Set(renamed.snapshots.map(\.id))
+        for plan in archive.snapshots where !kept.contains(plan.id) {
             try? FileManager.default.removeItem(at: plans.appendingPathComponent("\(plan.id.uuidString).json"))
         }
         try writeManifest(renamed, in: folder)

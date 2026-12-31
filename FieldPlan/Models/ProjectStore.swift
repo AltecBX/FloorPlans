@@ -934,7 +934,12 @@ final class ProjectStore: ObservableObject {
 
     /// Adds back every project folder the database does not know about. Used
     /// after a damaged database had to be set aside, and from Settings.
-    func rebuildFromDisk(_ context: ModelContext) throws -> RebuildReport {
+    ///
+    /// With `readOnly`, not one file is changed. The real database is still
+    /// there, only out of reach for the moment, and the next launch must find
+    /// every plan under the name it knows.
+    func rebuildFromDisk(_ context: ModelContext, readOnly: Bool = false) throws -> RebuildReport {
+        var taken = try recordIDs(context)
         var report = RebuildReport()
         let folders = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
         for name in folders.map(\.lastPathComponent).sorted() {
@@ -947,9 +952,18 @@ final class ProjectStore: ObservableObject {
                 guard !archive.snapshots.isEmpty || !archive.photos.isEmpty || !archive.notes.isEmpty
                         || !archive.measurements.isEmpty else { continue }
                 // Projects duplicated by older builds share plan IDs, which
-                // the database cannot hold twice, so each gets its own.
-                let renamed = try ProjectPackage.assignNewIdentity(folder: folder, archive: archive, projectID: id)
-                let project = try install(nil, archive: renamed, context: context)
+                // the database cannot hold twice, so the second gets its own.
+                let map = IdentifierRemap.identifiers(for: archive, projectID: id, avoiding: taken)
+                var ready = archive
+                if !map.isEmpty {
+                    if readOnly {
+                        report.problems.append("\(archive.meta.name): will open once the project list can be read again")
+                        continue
+                    }
+                    ready = try ProjectPackage.assignNewIdentity(folder: folder, archive: archive, projectID: id, map: map)
+                }
+                let project = try install(nil, archive: ready, context: context)
+                taken.formUnion(IdentifierRemap.recordIDs(in: ready))
                 report.recovered.append(project.name)
             } catch {
                 report.problems.append("\(name.prefix(8)): \(error.localizedDescription)")
@@ -957,6 +971,17 @@ final class ProjectStore: ObservableObject {
             }
         }
         return report
+    }
+
+    /// Every record ID the database holds, across all projects.
+    private func recordIDs(_ context: ModelContext) throws -> Set<UUID> {
+        var ids = Set(try context.fetch(FetchDescriptor<SnapshotRecord>()).map(\.id))
+        ids.formUnion(try context.fetch(FetchDescriptor<PhotoRecord>()).map(\.id))
+        ids.formUnion(try context.fetch(FetchDescriptor<NoteRecord>()).map(\.id))
+        ids.formUnion(try context.fetch(FetchDescriptor<MeasurementRecord>()).map(\.id))
+        ids.formUnion(try context.fetch(FetchDescriptor<TakeoffItemRecord>()).map(\.id))
+        ids.formUnion(try context.fetch(FetchDescriptor<AccuracyTestRecord>()).map(\.id))
+        return ids
     }
 
     /// Reconnects plan and photo files to a project whose records were lost.

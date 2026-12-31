@@ -279,6 +279,19 @@ public enum IdentifierRemap {
         return map
     }
 
+    /// New IDs only for records another project already holds. Everything else
+    /// keeps the ID it was saved under, so a list that is read again later
+    /// still finds its plans where it left them.
+    public static func identifiers(for archive: ProjectArchive, projectID: UUID, avoiding taken: Set<UUID>) -> [UUID: UUID] {
+        freshIdentifiers(for: archive, projectID: projectID)
+            .filter { taken.contains($0.key) || ($0.key == archive.meta.id && $0.key != projectID) }
+    }
+
+    /// The records an archive holds, which must be unique across the app.
+    public static func recordIDs(in archive: ProjectArchive) -> Set<UUID> {
+        Set(freshIdentifiers(for: archive, projectID: archive.meta.id).keys).subtracting([archive.meta.id])
+    }
+
     public static func apply(_ map: [UUID: UUID], to archive: ProjectArchive) throws -> ProjectArchive {
         let data = apply(map, toJSON: try archive.jsonData())
         return try ProjectArchive.decoder().decode(ProjectArchive.self, from: data)
